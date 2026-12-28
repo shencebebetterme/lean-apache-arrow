@@ -54,6 +54,14 @@ class Terms:
             raise ValueError("nonliteral natural in the exported matrix")
         return self.literals[number]
 
+    def type_expr(self, term, kind):
+        if isinstance(kind, str):
+            self.call(term, kind)
+            return
+        head, *params = kind
+        for arg, param in zip(self.call(term, head, len(params)), params, strict=True):
+            self.type_expr(arg, param)
+
     def sequence(self, term, kind):
         while True:
             node = term
@@ -61,10 +69,10 @@ class Terms:
                 node = self.apps[node][0]
             if self.constants.get(node) == ("List", "nil"):
                 ty, = self.call(term, "List.nil", 1)
-                self.call(ty, kind)
+                self.type_expr(ty, kind)
                 return
             ty, item, term = self.call(term, "List.cons", 3)
-            self.call(ty, kind)
+            self.type_expr(ty, kind)
             yield item
 
     def questions(self):
@@ -186,3 +194,4 @@ def bind(stream, rows, models, counts, groups, different_choices=None, risks=Non
         terms.call(collection, "PanelCase.risks")
         if terms.natural(rhs) != len(risks):
             raise ValueError("exported count of unanimous errors differs from Parquet")
+    return terms

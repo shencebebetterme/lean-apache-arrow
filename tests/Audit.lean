@@ -163,6 +163,16 @@ import Lean
 #print axioms Arrow.Panel.Replay.Verified.risks_iff
 #print axioms Arrow.Panel.Replay.Question.Valid.wrongAgreement_iff
 #print axioms Arrow.Panel.wrongAgreement_delivery
+#print axioms Arrow.Panel.Replay.Rollout.alarm_iff
+#print axioms Arrow.Panel.Replay.Rollout.default_iff
+#print axioms Arrow.Panel.Replay.Rollout.filter_ids
+#print axioms Arrow.Panel.Replay.Rollout.normalize_ids
+#print axioms Arrow.Panel.Replay.Rollout.normalize_mem
+#print axioms Arrow.Panel.Replay.Rollout.table_iff
+#print axioms Arrow.Panel.Replay.Rollout.clean_iff
+#print axioms Arrow.Panel.Replay.Rollout.optimal_iff
+#print axioms Arrow.Panel.Replay.Rollout.risk_at
+#print axioms Arrow.Panel.Replay.Rollout.default_ids
 #print axioms Arrow.Panel.outcome_mixed
 #print axioms Arrow.Panel.same_choice_stable
 #print axioms Arrow.Panel.Replay.Question.partition

@@ -248,6 +248,10 @@ Standalone certification exits 0 when the proof succeeds, including
 when it proves the existence of errors. The release check in
 `arc_panel.py` signals those errors with exit 1.
 
+Use [the rollback analysis](rollout.md) to check every combination of
+whole model columns. Restoring a single model can make a new group
+of wrong answers unanimous.
+
 ## Check actual Parquet exports
 
 Pass the output root of the ARC evaluator in Lean Quantization. Use a

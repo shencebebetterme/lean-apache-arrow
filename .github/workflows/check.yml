@@ -45,5 +45,7 @@ jobs:
           python3 scripts/distilbert_batches.py --certify-scores
       - name: Check historical decisions, all four-model transitions and new unanimous errors
         run: python3 tests/arc_diff.py
+      - name: Check every model rollback and certify all minimum solutions
+        run: python3 tests/rollout_diff.py
       - name: Replay exported theorem proofs with Nanoda
         run: python3 scripts/replay.py

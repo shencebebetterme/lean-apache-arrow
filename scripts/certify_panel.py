@@ -22,6 +22,7 @@ else:
 ROOTS = ["PanelCase." + key for key in (
     "verified", "length", "ordered", "transitions", "totals", "grouped", "patternIds",
 )]
+CONSENSUS_ROOTS = ["PanelCase." + k for k in ("wrong", "riskCount", "riskAt", "riskByAgreement")]
 EVENTS = ("retained", "missed", "gain", "loss", "replacement")
 AGREEMENT = {
     "same_choice": "sameChoice", "new_choice": "newChoice", "split": "split",
@@ -259,6 +260,16 @@ def render(rows, n, *, history=False, consensus=False):
     return "\n".join(parts).encode()
 
 
+def check_proof(proof, roots, binding):
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (work / "Proof.lean").write_bytes(proof)
+        invoke("lean", "-j", "1", "-s", "65536", "-DElab.async=false", "-DwarningAsError=true",
+               "-o", "Proof.olean", "Proof.lean", work=work, lean_threads=1)
+        invoke("leanchecker", "Proof", work=work, lean_threads=1)
+        return replay("Proof", roots, work, bind=binding)
+
+
 def certify(path, variant, output, *, patterns=None, differences=None, consensus=False):
     if output.exists():
         raise ValueError("the proof folder must be new")
@@ -280,17 +291,11 @@ def certify(path, variant, output, *, patterns=None, differences=None, consensus
     if consensus:
         risks = wrong_ids(rows)
         extra["new_wrong_consensus"] = wrong_summary(risks)
-        roots.extend(["PanelCase.wrong", "PanelCase.riskCount", "PanelCase.riskAt", "PanelCase.riskByAgreement"])
+        roots.extend(CONSENSUS_ROOTS)
     proof = render(rows, len(names), history=differences is not None, consensus=consensus)
-    with TemporaryDirectory() as tmp:
-        work = Path(tmp)
-        (work / "Proof.lean").write_bytes(proof)
-        invoke("lean", "-j", "1", "-s", "65536", "-DElab.async=false", "-DwarningAsError=true",
-               "-o", "Proof.olean", "Proof.lean", work=work, lean_threads=1)
-        invoke("leanchecker", "Proof", work=work, lean_threads=1)
-        totals = counts(rows, len(names))
-        checked = replay("Proof", roots, work, bind=lambda stream: bind(
-            stream, rows, len(names), totals, groups, extra.get("different_choices"), risks))
+    totals = counts(rows, len(names))
+    checked = check_proof(proof, roots, lambda stream: bind(
+        stream, rows, len(names), totals, groups, extra.get("different_choices"), risks))
     record = {
         "variant": variant, "models": names, "questions": len(rows), "counts": totals,
         "exported_matrix_checked": True, "exported_pattern_ids_checked": True,
