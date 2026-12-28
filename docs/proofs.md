@@ -179,6 +179,10 @@ int32 bytes and certify the first divergence for every changed generation.
 sample IDs under independent call labels and certify precisely which
 membership changes coincide with changed outputs.
 
+[Multi-model proofs](panel.md#what-lean-proves) recover every ID and
+answer and prove invariance under independent permutations of each model's
+baseline and candidate.
+
 ## Specification to source
 
 | Rule | Lean implementation and theorem |

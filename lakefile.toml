@@ -1,6 +1,6 @@
 name = "lean-arrow"
 version = "0.1.0"
-defaultTargets = ["Arrow", "arrow-slice"]
+defaultTargets = ["Arrow", "arrow-slice", "arrow-panel"]
 
 [leanOptions]
 autoImplicit = false
@@ -12,3 +12,7 @@ name = "Arrow"
 [[lean_exe]]
 name = "arrow-slice"
 root = "Main"
+
+[[lean_exe]]
+name = "arrow-panel"
+root = "PanelMain"

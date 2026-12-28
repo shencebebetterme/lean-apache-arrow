@@ -629,4 +629,27 @@ def runBatches (src : String) (summary trace : Bool) (limit : Nat) (takeIndices 
     Json.mkObj [("code", "batch_mismatch"), ("message", "a sample ran with different batch members")]
   return (1, Json.mkObj (("error", error) :: fields))
 
+/-- Each model contributes two independently chunked integer tables. -/
+def readPanel (src : String) : Except Json (Keyed.Table × List Panel.Track) := do
+  let read := fun (name : String) (obj : Json) => do
+    let table ← readTable name obj false
+    for c in table.values.parts do
+      let .integer .. := c.view.column
+        | throw (inputProblem (name ++ ".values requires integers"))
+    for cell in table.values.decode do
+      unless Batches.integer cell do throw (inputProblem (name ++ ".values has a null answer"))
+    pure table
+  let j ← (parseJson src).mapError inputProblem
+  let _ ← (onlyFields j ["gold", "models"]).mapError inputProblem
+  let gold ← read "gold" j
+  let tracks ← (j.getObjVal? "models" >>= Json.getArr?).mapError inputProblem
+  if tracks.isEmpty then throw (inputProblem "a panel needs at least one model")
+  let mut result := #[]
+  for obj in tracks do
+    let _ ← (onlyFields obj ["baseline", "candidate"]).mapError inputProblem
+    let a ← read "baseline" obj
+    let b ← read "candidate" obj
+    result := result.push (Panel.Track.mk a b)
+  return (gold, result.toList)
+
 end Arrow.Snapshot

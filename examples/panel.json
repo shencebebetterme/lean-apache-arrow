@@ -1,0 +1,108 @@
+{
+  "gold": {
+    "ids": {
+      "column": {
+        "type": "int8",
+        "offset": 0,
+        "length": 3,
+        "validity": "07",
+        "data": "0c0803"
+      }
+    },
+    "values": {
+      "column": {
+        "type": "int8",
+        "offset": 0,
+        "length": 3,
+        "validity": "07",
+        "data": "010200"
+      }
+    }
+  },
+  "models": [
+    {
+      "baseline": {
+        "ids": {
+          "column": {
+            "type": "int8",
+            "offset": 0,
+            "length": 3,
+            "validity": "07",
+            "data": "080c03"
+          }
+        },
+        "values": {
+          "column": {
+            "type": "int8",
+            "offset": 0,
+            "length": 3,
+            "validity": "07",
+            "data": "000100"
+          }
+        }
+      },
+      "candidate": {
+        "ids": {
+          "column": {
+            "type": "int8",
+            "offset": 0,
+            "length": 3,
+            "validity": "07",
+            "data": "030c08"
+          }
+        },
+        "values": {
+          "column": {
+            "type": "int8",
+            "offset": 0,
+            "length": 3,
+            "validity": "07",
+            "data": "000201"
+          }
+        }
+      }
+    },
+    {
+      "baseline": {
+        "ids": {
+          "column": {
+            "type": "int8",
+            "offset": 0,
+            "length": 3,
+            "validity": "07",
+            "data": "0c0308"
+          }
+        },
+        "values": {
+          "column": {
+            "type": "int8",
+            "offset": 0,
+            "length": 3,
+            "validity": "07",
+            "data": "020001"
+          }
+        }
+      },
+      "candidate": {
+        "ids": {
+          "column": {
+            "type": "int8",
+            "offset": 0,
+            "length": 3,
+            "validity": "07",
+            "data": "0c0803"
+          }
+        },
+        "values": {
+          "column": {
+            "type": "int8",
+            "offset": 0,
+            "length": 3,
+            "validity": "07",
+            "data": "010100"
+          }
+        }
+      }
+    }
+  ]
+}

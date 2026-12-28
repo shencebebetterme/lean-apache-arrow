@@ -28,6 +28,12 @@ lake build
 # diff = {"actual_length":4,"expected_length":4,"mismatch_count":3,"rows":[0,1]}
 ```
 
+## Compare a collection of models
+
+[Multi-model joins](panel.md) recover both original row positions for each
+model and question. A gain in one model and a loss in another can leave
+the number of correct decisions unchanged.
+
 ## Check inference batches as well as predictions
 
 An inference batch has its own integer ID, distinct from a Parquet row

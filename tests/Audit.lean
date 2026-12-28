@@ -107,6 +107,20 @@ import Lean
 #print axioms Arrow.Batches.physical_outputs
 #print axioms Arrow.Batches.physical_entry
 
+#print axioms Arrow.Panel.exact_join
+#print axioms Arrow.Panel.join_iff
+#print axioms Arrow.Panel.Exact.lookup
+#print axioms Arrow.Panel.Exact.permutations
+#print axioms Arrow.Panel.Exact.master
+#print axioms Arrow.Panel.Exact.common
+#print axioms Arrow.Panel.Exact.invariant
+#print axioms Arrow.Panel.event_iff
+#print axioms Arrow.Panel.changed_iff
+#print axioms Arrow.Panel.mixed_iff
+#print axioms Arrow.Panel.opposite_iff
+#print axioms Arrow.Panel.unanimous_iff
+#print axioms Arrow.Panel.Exact.opposite_disagrees
+
 open Lean in
 run_cmd do
   let env ← getEnv
