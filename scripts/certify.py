@@ -17,18 +17,67 @@ ROOTS = ["ArrowCase." + name for name in ("slice", "statistics", "checked", "pos
 KEYED_ROOTS = ["ArrowKeyedCase." + name for name in
                ("statistics", "checked", "result", "keys", "alignment", "positions", "decision")]
 
+TOKEN_ROOTS = KEYED_ROOTS + [
+    "ArrowKeyedCase." + name for name in (
+        "tokenLayout", "tokenChecked", "tokenResult", "tokenColumns", "tokenTotals",
+        "tokenRows", "tokenWitness", "tokenDecision",
+    )
+]
 
-def certify(data, *, by_id=False):
+
+def _token_report(result, proof):
+    """Bind every first-divergence witness to the exact Lean literal."""
+    def optional(token):
+        return "none" if token is None else f"some {token}"
+
+    # Byte locations are native trace diagnostics. The certificate records
+    # positions and token IDs independent of the Arrow chunk layout.
+    fields = {k: v for k, v in result["tokens"].items() if k != "addresses"}
+    changes = fields["changes"]
+    if ([d["row"] for d in changes] != result["diff"]["rows"]
+            or fields["first"] != (changes[0] if changes else None)):
+        raise ValueError("inconsistent token positions")
+    counts = {"early_stop": 0, "extra_suffix": 0, "substitution": 0}
+    witnesses = []
+    for d in changes:
+        x, y = d["expected"], d["actual"]
+        i = d["index"]
+        if (x == y or not 0 <= i <= min(d["expected_length"], d["actual_length"])
+                or (x is None) != (i == d["expected_length"])
+                or (y is None) != (i == d["actual_length"])):
+            raise ValueError("inconsistent token bounds")
+        kind = "early_stop" if y is None else ("extra_suffix" if x is None else "substitution")
+        if d["kind"] != kind:
+            raise ValueError("inconsistent token event")
+        counts[kind] += 1
+        witnesses.append(f"⟨{d['row']}, {d['candidate_row']}, ({d['id']}), {i}, "
+                         f"{d['expected_length']}, {d['actual_length']}, {optional(x)}, {optional(y)}⟩")
+    literal = (f"def tokenReport : Tokens.Report := ⟨{fields['expected_count']}, "
+               f"{fields['actual_count']}, [{', '.join(witnesses)}]⟩")
+    for key, kind in (("substitution", "substitution"), ("early_stop", "earlyStop"), ("extra_suffix", "extraSuffix")):
+        if (fields[key + "_count"] != counts[key]
+                or f"tokenReport.count .{kind} = {counts[key]} ∧".encode() not in proof):
+            raise ValueError("inconsistent token counts")
+    if literal.encode() not in proof:
+        raise ValueError("inconsistent token report")
+    return fields
+
+
+def certify(data, *, by_id=False, tokens=False):
+    by_id = by_id or tokens
     # Read the input once. The same bytes drive the JSON report and the certificate.
     exe = ROOT / ".lake/build/bin/arrow-slice"
     flags = ["--by-id"] if by_id else []
-    roots = KEYED_ROOTS if by_id else ROOTS
+    if tokens:
+        flags.append("--tokens")
+    roots = TOKEN_ROOTS if tokens else (KEYED_ROOTS if by_id else ROOTS)
     process = subprocess.run([exe, *flags, "--emit-lean"], input=data, capture_output=True, check=False)
     if process.returncode not in (0, 1) or not process.stdout.startswith(b"import Arrow\n"):
         raise ValueError(process.stderr.decode(errors="replace").strip() or "no certificate")
     proof = process.stdout
+    details = ["--trace"] if tokens else []
     other = subprocess.run(
-        [exe, *flags, "--diff-limit", str(2**63 - 1)], input=data, capture_output=True, check=False
+        [exe, *flags, *details, "--diff-limit", str(2**63 - 1)], input=data, capture_output=True, check=False
     )
     result = json.loads(other.stdout)
     rows = result["diff"]["rows"]
@@ -41,6 +90,7 @@ def certify(data, *, by_id=False):
             or literal.encode() not in proof):
         raise ValueError("inconsistent CLI reports")
 
+    extra = {"tokens": _token_report(result, proof)} if tokens else {}
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "Proof.lean").write_bytes(proof)
@@ -56,7 +106,7 @@ def certify(data, *, by_id=False):
         "snapshot_sha256": hashlib.sha256(data).hexdigest(),
         "proof_sha256": hashlib.sha256(proof).hexdigest(),
         "roots": roots, "declarations": count,
-        **({"moved_count": result["moved_count"]} if by_id else {}),
+        **({"moved_count": result["moved_count"]} if by_id else {}), **extra,
     }
 
 
@@ -72,14 +122,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="comparison JSON with source, optional slices and candidate")
     parser.add_argument("--by-id", action="store_true", help="check four columns and a one-to-one ID gather")
+    parser.add_argument("--tokens", action="store_true",
+                        help="verify first divergences and include changed IDs and tokens (implies --by-id)")
     parser.add_argument("--output", type=Path, help="save Proof.lean and report.json in a new private directory")
     args = parser.parse_args()
     try:
         data = args.snapshot.read_bytes()
-        proof, report = certify(data, by_id=args.by_id)
+        proof, report = certify(data, by_id=args.by_id, tokens=args.tokens)
         encoded = json.dumps(report, indent=2)
         if args.output:
-            save_certificate(args.output, proof, report, snapshot=data if args.by_id else None)
+            save_certificate(args.output, proof, report, snapshot=data if args.by_id or args.tokens else None)
     except (OSError, ValueError, LookupError, TypeError, StopIteration, RuntimeError) as error:
         # Reserve status 1 for a successfully proved mismatch.
         print(f"Certificate unavailable: {error}", file=sys.stderr)

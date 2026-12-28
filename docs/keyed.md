@@ -28,6 +28,24 @@ lake build
 # diff = {"actual_length":4,"expected_length":4,"mismatch_count":3,"rows":[0,1]}
 ```
 
+## Compare generated tokens by request ID
+
+For a List or LargeList of nonnegative int32 tokens, add `--tokens`.
+The [sliced example](../examples/tokens.json) has three changed generations.
+For ID 42, the first five tokens agree. The sixth changes from 15 to 16.
+ID −7 loses a suffix and ID 81 gains a token after an empty generation.
+The ID join rejects null, missing or duplicate IDs. Token mode additionally
+rejects null sequences, null visible tokens and negative visible tokens.
+
+```sh
+.lake/build/bin/arrow-slice --by-id --tokens --trace examples/tokens.json
+python3 scripts/certify.py --by-id --tokens examples/tokens.json --output generation-evidence
+```
+
+Both commands exit 1 for this comparison. The certificate includes every
+request that changed and its earliest differing token. A missing token
+in a strict prefix is distinct from token zero.
+
 ## Check complete partitioned files
 
 Install the [PyArrow dependency](../requirements-pyarrow.txt) for the adapter.

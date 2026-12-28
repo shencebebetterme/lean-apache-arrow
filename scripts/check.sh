@@ -21,6 +21,7 @@ lake env leanchecker --verbose Arrow
 "$PYTHON" tests/test_cli.py
 "$PYTHON" tests/test_certificates.py
 "$PYTHON" tests/test_keyed.py
+"$PYTHON" tests/test_tokens.py
 
 if (( pyarrow )); then
     "$PYTHON" tests/pyarrow_diff.py

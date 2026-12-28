@@ -64,6 +64,28 @@ import Lean
 #print axioms Arrow.Keyed.Certified.take
 #print axioms Arrow.Replay.keyed_eq
 
+#print axioms Arrow.Tokens.read_correct
+#print axioms Arrow.Tokens.slice
+#print axioms Arrow.Tokens.token_slice
+#print axioms Arrow.Tokens.request_at
+#print axioms Arrow.Tokens.child_at
+#print axioms Arrow.Tokens.byte_range
+#print axioms Arrow.Tokens.valid_iff
+#print axioms Arrow.Tokens.common_spec
+#print axioms Arrow.Tokens.maximal
+#print axioms Arrow.Tokens.First.index_iff
+#print axioms Arrow.Tokens.describe_first
+#print axioms Arrow.Tokens.certified
+#print axioms Arrow.Tokens.check_iff
+#print axioms Arrow.Tokens.Certified.totals
+#print axioms Arrow.Tokens.Certified.counts
+#print axioms Arrow.Tokens.Certified.rows
+#print axioms Arrow.Tokens.Certified.witness
+#print axioms Arrow.Tokens.Certified.first
+#print axioms Arrow.Tokens.Certified.decision
+#print axioms Arrow.Tokens.Certified.bounded
+#print axioms Arrow.Tokens.replay_eq
+
 open Lean in
 run_cmd do
   let env ← getEnv

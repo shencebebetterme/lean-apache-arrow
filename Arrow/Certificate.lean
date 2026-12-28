@@ -96,16 +96,18 @@ private def cell : Cell → String
 
 /-- Each checked Arrow chunk has a separate kernel proof linking its
     concrete buffer bytes to the list used by the global sort/merge. -/
-private def blocks (name : String) (cs : Chunked) : String :=
+private def blocks (name : String) (cs : Chunked) (tokenColumn : Bool := false) : String :=
   let parts := cs.parts.zipIdx.map fun (c, i) =>
     let n := s!"{name}{i}"
     let v := c.view
     let items := String.intercalate ", " (c.decode.map cell)
+    let raw := s!"⟨{n}View, (Column.validate_iff {n}View.column {n}View.window).mp (by decide +kernel)⟩"
+    let eq := "(Cell.equalList_iff _ _).mp (by decide +kernel)"
+    let body := if tokenColumn then s!"  Tokens.block {raw}\n   [{items}] ({eq})"
+      else s!"  ⟨{raw},\n   [{items}], {eq}⟩"
     let code := String.intercalate "\n" [
       s!"def {n}View : View :=\n  ⟨{column v.column}, {window v.window}⟩",
-      s!"def {n} : Replay.Block :=",
-      s!"  ⟨⟨{n}View, (Column.validate_iff {n}View.column {n}View.window).mp (by decide +kernel)⟩,",
-      s!"   [{items}], (Cell.equalList_iff _ _).mp (by decide +kernel)⟩"]
+      s!"def {n} : Replay.Block :=", body]
     (code, n)
   let defs := String.intercalate "\n\n" (parts.map Prod.fst)
   let refs := String.intercalate ", " (parts.map Prod.snd)
@@ -139,13 +141,64 @@ private def checkpoint (name : String) (table : Keyed.Table) (rows : Keyed.Rows)
     s!"theorem {name}Order : Replay.sortKeys ⟨{ids}, {values}⟩ = {name}Sorted :=",
     "  (Replay.equalLocations_iff _ _).mp (by decide +kernel)", ""]
 
+private def optionalToken : Option Nat → String
+  | some n => s!"some {n}"
+  | none => "none"
+
+private def witness (d : Tokens.Witness) : String :=
+  s!"⟨{d.row}, {d.candidateRow}, ({d.id}), {d.index}, {d.expectedLength}, {d.actualLength}, " ++
+    s!"{optionalToken d.expected}, {optionalToken d.actual}⟩"
+
+private def tokenProof (r : Tokens.Report) (prepare : String) : String :=
+  let notes := String.intercalate ", " (r.changes.map witness)
+  String.intercalate "\n" [
+    s!"def tokenReport : Tokens.Report := ⟨{r.expectedCount}, {r.actualCount}, [{notes}]⟩", "",
+    "theorem tokenLayout : Tokens.profile source.values ∧ Tokens.profile candidate.values :=",
+    "  by decide +kernel", "",
+    "theorem tokenChecked : Tokens.check source candidate = some (verdict, tokenReport) := by",
+    "  rw [← Tokens.replay_eq]",
+    "  unfold Tokens.replay source candidate sourceIds sourceValues candidateIds candidateValues",
+    "  simp only [Replay.cells_physical]",
+    prepare ++ "  decide +kernel", "",
+    "theorem tokenResult : Tokens.Certified source.logical candidate.logical verdict tokenReport :=",
+    "  Tokens.certified tokenChecked", "",
+    "theorem tokenColumns : (∀ c ∈ source.logical.values, Tokens.valid c) ∧",
+    "    (∀ c ∈ candidate.logical.values, Tokens.valid c) := tokenResult.columns", "",
+    "theorem tokenTotals : tokenReport.expectedCount = Tokens.total source.logical.values ∧",
+    "    tokenReport.actualCount = Tokens.total candidate.logical.values ∧",
+    s!"    tokenReport.count .substitution = {r.count .substitution} ∧",
+    s!"    tokenReport.count .earlyStop = {r.count .earlyStop} ∧",
+    s!"    tokenReport.count .extraSuffix = {r.count .extraSuffix} ∧",
+    "    tokenReport.count .substitution + tokenReport.count .earlyStop +",
+    "      tokenReport.count .extraSuffix = verdict.changed.length :=",
+    "  ⟨tokenResult.totals.1, tokenResult.totals.2, by decide +kernel,",
+    "   by decide +kernel, by decide +kernel, tokenResult.counts⟩", "",
+    "theorem tokenRows : tokenReport.changes.map Tokens.Witness.row = verdict.changed :=",
+    "  tokenResult.rows", "",
+    "theorem tokenWitness (d : Tokens.Witness) (member : d ∈ tokenReport.changes) :",
+    "    Tokens.Sound source.logical candidate.logical d := tokenResult.witness member", "",
+    "theorem tokenDecision : tokenReport.changes = [] ↔",
+    "    source.logical.entries.Perm candidate.logical.entries := tokenResult.decision", "",
+    "#print axioms tokenWitness", "#print axioms tokenDecision", "",
+    "theorem checked : source.check candidate = some verdict := Tokens.checked tokenChecked"]
+
 /-- A keyed proof includes all four physical columns, integer ID validity,
     a one-to-one gather and a characterization of every lost ID/value pair. -/
-def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict) : Bool × String :=
+def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict)
+    (tokens : Option Tokens.Report := none) : Bool × String :=
   let rows := source.decode
+  let evaluator := if tokens.isSome then "Tokens.replayRows" else "Replay.assess"
   let (extra, prepare) := if inOrder rows.keys then ("", "") else
     (checkpoint "source" source rows ++ checkpoint "candidate" candidate candidate.decode,
-      "  rw [Replay.assess, sourceOrder, candidateOrder]\n")
+      s!"  rw [{evaluator}, sourceOrder, candidateOrder]\n")
+  let proof := match tokens with
+    | some r => tokenProof r prepare
+    | none => String.intercalate "\n" [
+        "theorem checked : source.check candidate = some verdict := by",
+        "  rw [← Replay.keyed_eq]",
+        "  unfold Replay.keyed source candidate sourceIds sourceValues candidateIds candidateValues",
+        "  simp only [Replay.cells_physical]",
+        prepare ++ "  decide +kernel"]
   let decision := if v.changed.isEmpty then
       "theorem decision : source.logical.entries.Perm candidate.logical.entries :=\n" ++
       "  result.decision.mp (by rfl)"
@@ -159,8 +212,8 @@ def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict) : Bool × S
     "-- Full physical snapshots. Keep IDs, predictions and hidden bytes private.",
     "open Arrow Arrow.Keyed", "namespace ArrowKeyedCase", "",
     "set_option maxRecDepth 65536", "set_option maxHeartbeats 50000000", "",
-    blocks "sourceIds" source.ids, "", blocks "sourceValues" source.values, "",
-    blocks "candidateIds" candidate.ids, "", blocks "candidateValues" candidate.values, "",
+    blocks "sourceIds" source.ids, "", blocks "sourceValues" source.values tokens.isSome, "",
+    blocks "candidateIds" candidate.ids, "", blocks "candidateValues" candidate.values tokens.isSome, "",
     "def source : Table := ⟨sourceIds, sourceValues⟩",
     "def candidate : Table := ⟨candidateIds, candidateValues⟩",
     s!"def verdict : Verdict := ⟨{v.movedCount}, {v.changed}⟩", "",
@@ -168,11 +221,7 @@ def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict) : Bool × S
     s!"    source.values.length = {source.values.length} ∧",
     s!"    candidate.ids.length = {candidate.ids.length} ∧",
     s!"    candidate.values.length = {candidate.values.length} := by decide +kernel", "",
-    extra ++ "theorem checked : source.check candidate = some verdict := by",
-    "  rw [← Replay.keyed_eq]",
-    "  unfold Replay.keyed source candidate sourceIds sourceValues candidateIds candidateValues",
-    "  simp only [Replay.cells_physical]",
-    prepare ++ "  decide +kernel", "",
+    extra ++ proof, "",
     "theorem result : Certified source.logical candidate.logical verdict :=",
     "  Table.certified checked", "",
     "theorem keys : Compatible source.logical candidate.logical := result.compatible", "",

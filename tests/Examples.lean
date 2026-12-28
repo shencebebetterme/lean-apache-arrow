@@ -88,3 +88,19 @@ example : Keyed.assess sourceRows { reorderedRows with values := sourceRows.valu
 example : Keyed.assess sourceRows { reorderedRows with ids := [.integer 1, .integer 1,
     .integer 2, .integer 3] } = none := by
   rw [← Replay.assess_eq]; decide +kernel
+
+-- The longer output can already diverge before the shorter output ends.
+example : Tokens.common [10, 11, 12, 13, 14, 15, 99] [10, 11, 12, 13, 14, 16, 15, 99] = 5 := by decide
+example : Tokens.valid (.list [.integer 0, .integer 2147483647]) := by decide
+example : Tokens.valid (.list [.integer 0, .null]) = false := by decide
+example : Tokens.valid .null = false ∧ Tokens.valid (.list []) := by decide
+
+-- The first ID loses its suffix. The second gains a real zero token.
+private def requestRows : Keyed.Rows :=
+  ⟨[.integer 42, .integer (-7)], [Tokens.encode [10, 99], Tokens.encode []]⟩
+private def workerRows : Keyed.Rows :=
+  ⟨[.integer (-7), .integer 42], [Tokens.encode [0], Tokens.encode [10]]⟩
+example : Tokens.assess requestRows workerRows = some
+    (⟨2, [0, 1]⟩, ⟨2, 2, [⟨0, 1, 42, 1, 2, 1, some 99, none⟩,
+                         ⟨1, 0, -7, 0, 0, 1, none, some 0⟩]⟩) := by
+  rw [← Tokens.replayRows_eq]; decide +kernel

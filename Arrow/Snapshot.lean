@@ -424,23 +424,99 @@ private def readAligned (src : String) :
   let alignment ← (x.align y).mapError keyProblem
   return (x, y, alignment)
 
-def certificateKeyed (src : String) : Except String (Bool × String) := do
+private def validateTokens (side : String) (xs : Chunked) : Except Json Unit := do
+  unless Tokens.profile xs do
+    throw (Json.mkObj [("code", "token_layout"), ("side", side),
+      ("message", "tokens require List or LargeList with an int32 child")])
+  for (row, i) in xs.decode.zipIdx do
+    let .list items := row
+      | throw (Json.mkObj [("code", "null_sequence"), ("side", side), ("row", i),
+          ("message", "a null token list is not an empty generation")])
+    for (token, k) in items.zipIdx do
+      unless Tokens.isToken token do
+        let code := if token.isNull then "null_token" else "negative_token"
+        throw (Json.mkObj [("code", code), ("side", side), ("row", i), ("index", k),
+          ("message", "each visible token must be a nonnegative int32")])
+
+private def readTokenReport (x y : Keyed.Table) (a : Keyed.Alignment) (tokens : Bool) :
+    Except Json (Option Tokens.Report) := do
+  if !tokens then return none
+  validateTokens "expected" x.values
+  validateTokens "candidate" y.values
+  return some (Tokens.summarize a)
+
+private def tokenKind : Tokens.Kind → String
+  | .substitution => "substitution"
+  | .earlyStop => "early_stop"
+  | .extraSuffix => "extra_suffix"
+
+private def tokenWitness (d : Tokens.Witness) (reveal : Bool) : Json :=
+  let details : List (String × Json) := [
+    ("row", d.row), ("candidate_row", d.candidateRow), ("index", d.index),
+    ("kind", tokenKind d.kind), ("expected_length", d.expectedLength),
+    ("actual_length", d.actualLength)]
+  if reveal then Json.mkObj (("id", d.id) :: ("expected", toJson d.expected) ::
+    ("actual", toJson d.actual) :: details)
+  else Json.mkObj details
+
+/-- The missing side of a strict prefix has no physical token address. -/
+private def tokenAddress (xs : Chunked) (row k : Nat) : Json := Id.run do
+  let mut j := row
+  for (c, idx) in xs.parts.zipIdx do
+    let w := c.view.window
+    if j < w.length then
+      let .list s cw _ := c.view.column | return .null
+      let i := w.offset + j
+      if k ≥ (s.span i).length then return .null
+      let pos := Tokens.physicalIndex s cw i k
+      return Json.mkObj [("chunk", idx), ("parent_index", i), ("child_offset", cw.offset),
+        ("children", bounds (s.boundary i) (s.boundary (i+1))), ("index", pos),
+        ("bytes", bounds (4*pos) (4*(pos+1)))]
+    j := j - w.length
+  return .null
+
+private def tokenFields (x y : Chunked) (report : Tokens.Report)
+    (summary trace : Bool) (limit : Nat) : Json := Id.run do
+  let changed := report.changes
+  let render := fun d => tokenWitness d (trace && !summary)
+  let mut fields : List (String × Json) := [
+    ("expected_count", report.expectedCount), ("actual_count", report.actualCount),
+    ("substitution_count", report.count .substitution), ("early_stop_count", report.count .earlyStop),
+    ("extra_suffix_count", report.count .extraSuffix),
+    ("first", toJson (changed.head?.map render)),
+    ("changes", Json.arr ((changed.take limit).map render).toArray)]
+  if trace then
+    if let some first := changed.head? then
+      let addresses := Json.mkObj [
+        ("expected", tokenAddress x first.row first.index),
+        ("actual", tokenAddress y first.candidateRow first.index)]
+      fields := ("addresses", addresses) :: fields
+  return Json.mkObj fields
+
+def certificateKeyed (src : String) (tokens : Bool := false) : Except String (Bool × String) := do
   let (x, y, aligned) ← (readAligned src).mapError Json.compress
-  return Certificate.renderKeyed x y aligned.verdict
+  let report ← (readTokenReport x y aligned tokens).mapError Json.compress
+  return Certificate.renderKeyed x y aligned.verdict report
 
 /-- Unlike a value mismatch (status 1), invalid IDs yield no comparison
     and return status 2. A summary never emits IDs or prediction payloads. -/
 def runKeyed (src : String) (summary trace : Bool) (limit : Nat)
-    (takeIndices : Bool := false) : UInt32 × Json := Id.run do
+    (takeIndices : Bool := false) (tokens : Bool := false) : UInt32 × Json := Id.run do
   match readAligned src with
   | .error e => return (2, failure e)
   | .ok (x, y, aligned) =>
+    let tokenReport ← match readTokenReport x y aligned tokens with
+      | .error e => return (2, failure e)
+      | .ok r => pure r
     let report := aligned.diff limit
     let fields : List (String × Json) :=
       [("moved_count", aligned.movedCount), ("diff", diffFields report)]
     let fields := if takeIndices then
       ("take_indices", toJson aligned.positions) :: fields
     else fields
+    let fields := match tokenReport with
+      | none => fields
+      | some r => ("tokens", tokenFields x.values y.values r summary trace limit) :: fields
     match report.first with
     | none => return (0, Json.mkObj (("ok", true) :: ("matches", true) :: fields))
     | some d =>
@@ -450,9 +526,9 @@ def runKeyed (src : String) (summary trace : Bool) (limit : Nat)
       let mut details : List (String × Json) := [
         ("code", "row_mismatch"), ("row", d.index), ("candidate_row", j),
         ("message", "different predictions for the same ID"),
-        ("expected", reportSide x.values d.index d.expected summary trace),
-        ("actual", reportSide y.values j d.actual summary trace)]
-      if trace && !summary then details := ("id", Keyed.key pair.1) :: details
+        ("expected", reportSide x.values d.index d.expected (summary || tokens) trace),
+        ("actual", reportSide y.values j d.actual (summary || tokens) trace)]
+      if trace && !summary && !tokens then details := ("id", Keyed.key pair.1) :: details
       return (1, Json.mkObj (("ok", false) :: ("matches", false) ::
         ("error", Json.mkObj details) :: fields))
 
