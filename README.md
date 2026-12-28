@@ -1,6 +1,6 @@
 # Lean Arrow
 
-[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md)
+[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md) · [Batch membership](docs/batches.md)
 
 **Check a zero-copy slice down to its bitmap bit and byte range.** A column
 adapter can return the right number of rows while quietly turning a null into an
@@ -29,6 +29,39 @@ comparing predictions. Use `--certify DIR` for a replayable proof of the
 exact assignment across all partitions, including every changed row.
 [Export the unique take vector](docs/keyed.md#restore-the-candidates-source-order)
 with `--save-take order.arrow` to restore a worker table in PyArrow.
+
+### A prediction changes even though its row stays put
+
+[In a DistilBERT SST-2 run](docs/batches.md), ID 527 stays in batch 65,
+slot 7. Swapping two **other** inputs changes that sample's prediction
+from negative to positive. Its batch lost ID 520 and gained ID 0. Both
+calls still have eight inputs.
+
+| 872 measured requests | Rows moved | Changed member sets | Changed quantized score pairs | Different class |
+| --- | ---: | ---: | ---: | ---: |
+| Swap 0 and 520 | 2 | 16 | 16 | 1 |
+| Sort the returned rows by ID | 0 | 16 | 16 | 1 |
+| Restore groups and run each batch in reverse slot order | 872 | 0 | 0 | 0 |
+
+The [offline replay](scripts/distilbert_batches.py) uses the two complete
+affected batches and separately observed scores for the reversed schedule.
+The [DuckDB join](scripts/distilbert_plan.sql) restores membership before a
+rerun. The proof checks both the membership of each request and its
+observed output. The FP32 control keeps all score bits even when peers change.
+
+```sh
+lake build
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-duckdb.txt
+.venv/bin/python scripts/distilbert_batches.py --certify-scores --output sst-run
+.venv/bin/python scripts/batches.py sst-run/reference.parquet --candidate sst-run/swapped.parquet \
+  --id sample_id --batch-id batch_id --column prediction --trace --diff-limit 1
+# Exit 1. lean.batches.first_overlap identifies ID 527 despite the one-row display limit.
+```
+
+[Replay all 872 rows](docs/batches.md#replay-all-872-samples) or supply
+your own partitioned outputs. Use a batch ID that identifies a complete
+inference call within its run. Batch names may differ between runs.
 
 ### Which generated token changed first?
 
@@ -311,6 +344,9 @@ would break that promise by inserting any of those defaults.
 | [Bounded diff](Arrow/Diff.lean) | The scan counts all unequal positions. It lists exactly the first N or all of them if fewer. Repartitioning either input preserves the report. |
 | [ID alignment](Arrow/Gather.lean) | Every accepted table yields a permutation of candidate positions. Gathering by those positions recovers every source ID. |
 | [Prediction identity](Arrow/Keyed.lean) | Zero changed positions is equivalent to permutation of the complete ID/value pairs. Every reported position identifies a lost pair. |
+| [Batch membership](Arrow/Batches.lean) | Each affected request appears exactly once. A lost or gained peer is an actual sample in the difference of the member sets. |
+| [Joint changes](Arrow/BatchOutputs.lean) | The same ID and both row positions recover the outputs. The overlap contains exactly samples with both context and output changes. |
+| [Token sequences](Arrow/Tokens.lean) | Every changed sequence has one unique earliest differing index, including either strict-prefix case. |
 | [Missing data](Arrow/View.lean) | Replacing the bytes of a null binary slot alone cannot change the output of any slice. |
 | [Summary query](Arrow/NullCount.lean) | Encoded nulls come from the parent bitmap. Decoded nulls additionally count valid keys to null entries. Lean uses no value payloads for these counts. |
 | [Dictionary lookup](Arrow/Dictionary.lean) | Every valid key is nonnegative and in range. A masked key never needs a dictionary target. |

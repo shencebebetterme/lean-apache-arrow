@@ -175,6 +175,9 @@ ID validation, total gathers, exact changed positions and independently
 replayed block proofs. The same diff scan compares the aligned payloads.
 [Token proofs](tokens.md#proof-scope) connect child slices to physical
 int32 bytes and certify the first divergence for every changed generation.
+[Batch proofs](batches.md#proof-boundary) compare the two partitions of
+sample IDs under independent call labels and certify precisely which
+membership changes coincide with changed outputs.
 
 ## Specification to source
 

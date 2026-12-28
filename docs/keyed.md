@@ -50,6 +50,9 @@ both agree. The certificate contains the full membership witnesses, the
 output diff and their exact intersection. It compares recorded data and
 does not establish why the model returned a different prediction.
 
+[Batch membership guide](batches.md) covers the six-column PyArrow API,
+the measured SST-2 swap, SQL rerun plan and exact intersection proof.
+
 ## Compare generated tokens by request ID
 
 For a List or LargeList of nonnegative int32 tokens, add `--tokens`.

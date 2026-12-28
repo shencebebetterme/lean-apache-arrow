@@ -121,6 +121,9 @@ output chunks where addresses are observable.
 Use [the by-ID protocol](keyed.md) when records may arrive out of order.
 It checks the entire ID set and payload assignment across candidate partitions.
 Add [`--tokens`](tokens.md) for nonnegative int32 generation lists.
+Alternatively, use [`--batches`](batches.md) with an additional
+`batch_ids` column in each keyed table. The [fixture](../examples/batches.json)
+illustrates independently chunked batch IDs and prediction columns.
 The following positional protocol and its exit codes are unchanged.
 
 ## Checking a candidate

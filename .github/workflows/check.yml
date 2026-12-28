@@ -39,5 +39,9 @@ jobs:
         run: python3 scripts/inference_demo.py --certify
       - name: Check all first-token divergences in two generation exports with Lean and DuckDB
         run: python3 scripts/generation_demo.py --certify
+      - name: Prove the SST-2 batch swap and the repaired DuckDB schedule using measured scores
+        run: |
+          python3 tests/batches_sql.py
+          python3 scripts/distilbert_batches.py --certify-scores
       - name: Replay exported theorem proofs with Nanoda
         run: python3 scripts/replay.py

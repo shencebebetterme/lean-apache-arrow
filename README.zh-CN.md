@@ -1,6 +1,6 @@
 # Lean Arrow · 用 Lean 验证 Arrow 零拷贝切片
 
-[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md)
+[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md) · [批内同伴检查](docs/batches.md)
 
 一列数据切片后，行数正确，内容也可能出错。例如，读取器若忘了给有效性位图加上列的物理偏移，就会把 null 当成有效数据。这个项目提供一个从原始缓冲区读取值的 Lean 参考实现，配套给出切片等价性证明和 PyArrow 对照工具。
 
@@ -21,6 +21,31 @@ lake build
 [分区文件接口](docs/keyed.md)先拒绝空 ID、重复、缺失及多余的 ID，再与 PyArrow.take 逐行核对。
 加上 `--certify DIR` 即可生成可独立回放的 Lean 证明，覆盖所有分区以及完整的差异行清单。
 Python 命令的 `--save-take order.arrow` 可以[导出唯一的重排行号](docs/keyed.md#restore-the-candidates-source-order)，让 PyArrow 按原表 ID 顺序恢复整个候选表。重排会保留已写错的预测值。
+
+### 批内同伴改变，没换位置的样本也可能改判
+
+[DistilBERT 的 SST-2 实测](docs/batches.md)中，ID 527 始终处在第 65 批的第 7 个槽，输入也相同。仅交换另外两个样本 0 和 520，527 所在批次少了 520、多了 0，负类与正类分数从约 `[0.10394, −0.03043]` 变成 `[−0.38754, 0.44783]`，预测由负转正。只查 ID、批次号和每批行数都会漏掉这次同伴变化。
+
+| 872 条实测结果 | 行位置变化 | 同批成员集合变化 | 量化输出分数对变化 | 类别变化 |
+| --- | ---: | ---: | ---: | ---: |
+| 推理前交换 0 和 520 | 2 | 16 | 16 | 1 |
+| 回写后按 ID 重新排序 | 0 | 16 | 16 | 1 |
+| 按原分组重新安排，批内逆序执行 | 872 | 0 | 0 | 0 |
+
+FP32 对照在交换后仍逐位一致。[本地案例](scripts/distilbert_batches.py)使用两个受影响批次的 16 行实测分数，无需下载权重。[DuckDB 查询](scripts/distilbert_plan.sql)按原计划重新分组，先检查两侧 ID 一一对应、每批八个槽位齐全，再生成仅含样本 ID、批号与槽位的执行表。脚本再接入该批内逆序方案下独立实测的分数。仅给错误结果重排行号无法修复已产生的预测。
+
+```sh
+lake build
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-duckdb.txt
+.venv/bin/python scripts/distilbert_batches.py --certify-scores --output sst-run
+.venv/bin/python scripts/batches.py sst-run/reference.parquet --candidate sst-run/swapped.parquet \
+  --id sample_id --batch-id batch_id --column prediction --trace --diff-limit 1
+```
+
+最后一条命令预期返回 1。`lean.batches.first_overlap` 指向同伴集和预测都变化的首个请求。它在 16 行摘录中的行号是 15，完整文件中的行号是 527，样本 ID 始终为 527。将候选文件换为 `repaired.parquet` 后返回 0。用 `--column fp32_bits` 检查交换案例时，输出一致，同伴集改变，联合检查仍返回 1。
+
+[完整 872 行重放方法](docs/batches.md#replay-all-872-samples)支持两份实测 CSV。也可直接检查自己的分区文件，重复传入 `--candidate` 即可。每个批次号在同一轮中要唯一对应一次实际推理调用，不同轮次的批次号允许重命名。Lean 证明从 Arrow 缓冲区开始，验证逐 ID 成员集合、实际输出和两类差异的交集。模型执行、分数转标签和调度记录的真实性依赖外部实测。证明文件包含完整数据，请保存在私有目录。
 
 ### 从逐条生成结果找到第一个变化的 token
 

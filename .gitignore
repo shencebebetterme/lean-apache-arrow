@@ -8,3 +8,5 @@ __pycache__/
 /wrong-mask.parquet
 /wine-run/
 /shuffled-run/
+/sst-run/
+/full-sst/
