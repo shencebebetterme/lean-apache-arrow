@@ -19,6 +19,8 @@ import pyarrow.parquet as pq
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import arc_records, certify_panel
+from scripts.panel import Decisions, Track, check_panel
+from scripts.replay import invoke, replay
 
 MODELS = ["d", "z", "c", "a"]
 # Gold, four baseline choices, four candidate choices.
@@ -26,6 +28,25 @@ CASES = [
     (0, "0000", "0000"), (1, "0000", "1111"), (0, "0000", "1100"), (0, "0012", "0000"),
     (2, "2230", "1312"), (2, "2022", "0222"), (1, "2200", "3032"), (0, "0123", "0123"),
 ]
+
+
+def measured_pair(save):
+    # Same integer buffers and sliced worker orders as examples/ArcAgreement.lean.
+    mask = pa.py_buffer(bytes([6]))
+    keys = pa.Array.from_buffers(pa.uint16(), 2, [mask, pa.py_buffer(struct.pack("<3H", 0, 232, 1836))], offset=1)
+
+    def table(a, b):
+        return Decisions(keys, pa.Array.from_buffers(pa.uint8(), 2, [mask, pa.py_buffer(bytes([255, a, b]))], offset=1))
+
+    def reverse(data):
+        def swap(xs):
+            return pa.chunked_array([xs.slice(1, 1), xs.slice(0, 1)])
+        return Decisions(swap(data.ids), swap(data.values))
+
+    before, after = table(0, 0), table(1, 1)
+    models = {"qwen": Track(before, reverse(after)), "q3": Track(reverse(before), after),
+              "he": Track(reverse(before), reverse(after))}
+    return check_panel(table(0, 1), models, save=save)
 
 
 def totals(rows):
@@ -112,6 +133,23 @@ def call(root, *flags, status=0, subset=True):
 
 
 class ArcPanel(unittest.TestCase):
+    def test_measured_pair(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            saved = root / "observed.json"
+            measured = measured_pair(saved)["lean"]
+            self.assertEqual(json.loads(saved.read_bytes()), json.loads((ROOT / "examples/arc-agreement.json").read_bytes()))
+            self.assertEqual([r["id"] for r in measured["rows"]], [232, 1836])
+            self.assertEqual([r["events"] for r in measured["rows"]], [["loss"]*3, ["gain"]*3])
+            self.assertEqual([r["baseline_rows"] for r in measured["rows"]], [[0, 1, 1], [1, 0, 0]])
+            self.assertEqual([r["candidate_rows"] for r in measured["rows"]], [[1, 0, 1], [0, 1, 0]])
+            self.assertEqual([r["agreement"] for r in measured["rows"]], ["new_choice"]*2)
+            (root / "ArcAgreement.lean").write_bytes((ROOT / "examples/ArcAgreement.lean").read_bytes())
+            invoke("lean", "-DwarningAsError=true", "-o", "ArcAgreement.olean", "ArcAgreement.lean", work=root)
+            invoke("leanchecker", "ArcAgreement", work=root)
+            names = ("physical", "assignment", "transitions", "unchanged_scores")
+            replay("ArcAgreement", ["ArcAgreement." + name for name in names], root)
+
     def test_parallel_and_serial(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

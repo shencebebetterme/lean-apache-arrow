@@ -1,6 +1,6 @@
 import Arrow.Tokens
 import Arrow.BatchOutputs
-import Arrow.Delivery
+import Arrow.DeliveryOrder
 import Arrow.Patterns
 import Arrow.AgreementCounts
 

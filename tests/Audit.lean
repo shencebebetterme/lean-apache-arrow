@@ -132,6 +132,12 @@ import Lean
 #print axioms Arrow.Delivery.entries_stack
 #print axioms Arrow.Delivery.Delivered.pairs
 #print axioms Arrow.Delivery.invariant
+#print axioms Arrow.Delivery.raw_ids
+#print axioms Arrow.Delivery.Delivered.ids
+#print axioms Arrow.Delivery.Delivered.rect
+#print axioms Arrow.Delivery.Delivered.compatible
+#print axioms Arrow.Delivery.DeliveredTracks.accepted
+#print axioms Arrow.Delivery.DeliveredTracks.join_eq
 #print axioms Arrow.Panel.Replay.Question.check_iff
 #print axioms Arrow.Panel.Replay.aggregate_append
 #print axioms Arrow.Panel.Replay.next_ordered

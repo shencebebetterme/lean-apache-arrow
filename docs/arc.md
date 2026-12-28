@@ -81,6 +81,26 @@ exactly the same vote vectors. The results are opposite.
 Across these two questions every model retains one correct answer.
 An agreement check also passes. Both checks hide the individual changes.
 
+The [two-row example](../examples/ArcAgreement.lean) runs without Python,
+model files, or a sibling checkout.
+
+```sh
+lake build
+.lake/build/bin/arrow-panel --rows examples/arc-agreement.json
+lake env lean -DwarningAsError=true examples/ArcAgreement.lean
+```
+
+The [snapshot](../examples/arc-agreement.json) and Lean example use
+unsigned 16-bit IDs, unsigned 8-bit labels, one hidden slot and
+validity byte `06`. The labels are measured. The worker deliveries
+independently reverse some tables through one-row slices.
+`ArcAgreement.physical` computes the join from bytes and recovers both
+input positions for each of the six comparisons. `unchanged_scores`
+proves that every model gets exactly one answer right on each path
+even though all choices switch between unanimous answers. The
+[regression test](../tests/arc_diff.py) regenerates the same buffers
+in PyArrow and replays all four theorems with Nanoda.
+
 Of 3,548 questions, exactly 363 have no flips, 1,428 have one, 1,419 have
 two and 338 have three. The number of unanimous decisions drops from
 352 to 242. At least one gain and one loss occur on 389 questions. On
@@ -208,10 +228,10 @@ IDs between groups fails even if all group sizes stay fixed.
 
 This proof starts at the normalized matrix. Model and path names, split
 names, file and worker locations, buffer addresses and prompt metadata
-are checked externally. The [general delivery theorem](../Arrow/Delivery.lean)
-relates a valid paired slicing and reassembly to the logical join for
-arbitrary worker permutations. The concrete proof is independent of
-the physical layout.
+are checked externally. The [general delivery theorem](../Arrow/DeliveryOrder.lean)
+preserves the logical join or rejection under arbitrary paired worker
+permutations. Full-dataset proofs are independent of the physical layout.
+The two-row example separately checks its exact physical layout.
 
 ### Evidence and scope
 
@@ -235,7 +255,9 @@ the truth of the supplied gold labels or the Parquet readers.
 
 This study uses [AI2 ARC](https://huggingface.co/datasets/allenai/ai2_arc/tree/210d026faf9955653af8916fad021475a3f00453)
 by the Allen Institute for AI, [Clark et al., 2018](https://arxiv.org/abs/1803.05457).
-The derived examples above preserve row order, use zero-based label
-indices, and pair the measured predictions. They follow the source
+The derived examples above, including the data in
+`examples/arc-agreement.json` and `examples/ArcAgreement.lean`, preserve
+the test IDs, use zero-based labels, and pair the measured predictions
+under simulated worker orders. They follow the source
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) terms.
 No question text, model weights or dataset files are included here.

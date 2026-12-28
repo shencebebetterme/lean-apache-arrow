@@ -1,0 +1,222 @@
+{
+  "gold": {
+    "ids": {
+      "column": {
+        "type": "uint16",
+        "offset": 1,
+        "length": 2,
+        "validity": "06",
+        "data": "0000e8002c07"
+      }
+    },
+    "values": {
+      "column": {
+        "type": "uint8",
+        "offset": 1,
+        "length": 2,
+        "validity": "06",
+        "data": "ff0001"
+      }
+    }
+  },
+  "models": [
+    {
+      "baseline": {
+        "ids": {
+          "column": {
+            "type": "uint16",
+            "offset": 1,
+            "length": 2,
+            "validity": "06",
+            "data": "0000e8002c07"
+          }
+        },
+        "values": {
+          "column": {
+            "type": "uint8",
+            "offset": 1,
+            "length": 2,
+            "validity": "06",
+            "data": "ff0000"
+          }
+        }
+      },
+      "candidate": {
+        "ids": {
+          "chunks": [
+            {
+              "type": "uint16",
+              "offset": 2,
+              "length": 1,
+              "validity": "06",
+              "data": "0000e8002c07"
+            },
+            {
+              "type": "uint16",
+              "offset": 1,
+              "length": 1,
+              "validity": "06",
+              "data": "0000e8002c07"
+            }
+          ]
+        },
+        "values": {
+          "chunks": [
+            {
+              "type": "uint8",
+              "offset": 2,
+              "length": 1,
+              "validity": "06",
+              "data": "ff0101"
+            },
+            {
+              "type": "uint8",
+              "offset": 1,
+              "length": 1,
+              "validity": "06",
+              "data": "ff0101"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "baseline": {
+        "ids": {
+          "chunks": [
+            {
+              "type": "uint16",
+              "offset": 2,
+              "length": 1,
+              "validity": "06",
+              "data": "0000e8002c07"
+            },
+            {
+              "type": "uint16",
+              "offset": 1,
+              "length": 1,
+              "validity": "06",
+              "data": "0000e8002c07"
+            }
+          ]
+        },
+        "values": {
+          "chunks": [
+            {
+              "type": "uint8",
+              "offset": 2,
+              "length": 1,
+              "validity": "06",
+              "data": "ff0000"
+            },
+            {
+              "type": "uint8",
+              "offset": 1,
+              "length": 1,
+              "validity": "06",
+              "data": "ff0000"
+            }
+          ]
+        }
+      },
+      "candidate": {
+        "ids": {
+          "column": {
+            "type": "uint16",
+            "offset": 1,
+            "length": 2,
+            "validity": "06",
+            "data": "0000e8002c07"
+          }
+        },
+        "values": {
+          "column": {
+            "type": "uint8",
+            "offset": 1,
+            "length": 2,
+            "validity": "06",
+            "data": "ff0101"
+          }
+        }
+      }
+    },
+    {
+      "baseline": {
+        "ids": {
+          "chunks": [
+            {
+              "type": "uint16",
+              "offset": 2,
+              "length": 1,
+              "validity": "06",
+              "data": "0000e8002c07"
+            },
+            {
+              "type": "uint16",
+              "offset": 1,
+              "length": 1,
+              "validity": "06",
+              "data": "0000e8002c07"
+            }
+          ]
+        },
+        "values": {
+          "chunks": [
+            {
+              "type": "uint8",
+              "offset": 2,
+              "length": 1,
+              "validity": "06",
+              "data": "ff0000"
+            },
+            {
+              "type": "uint8",
+              "offset": 1,
+              "length": 1,
+              "validity": "06",
+              "data": "ff0000"
+            }
+          ]
+        }
+      },
+      "candidate": {
+        "ids": {
+          "chunks": [
+            {
+              "type": "uint16",
+              "offset": 2,
+              "length": 1,
+              "validity": "06",
+              "data": "0000e8002c07"
+            },
+            {
+              "type": "uint16",
+              "offset": 1,
+              "length": 1,
+              "validity": "06",
+              "data": "0000e8002c07"
+            }
+          ]
+        },
+        "values": {
+          "chunks": [
+            {
+              "type": "uint8",
+              "offset": 2,
+              "length": 1,
+              "validity": "06",
+              "data": "ff0101"
+            },
+            {
+              "type": "uint8",
+              "offset": 1,
+              "length": 1,
+              "validity": "06",
+              "data": "ff0101"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

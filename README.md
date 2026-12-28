@@ -50,9 +50,14 @@ for every combination of changes across models.
 
 ```sh
 lake build
-.lake/build/bin/arrow-panel --rows examples/panel.json
-# Three synthetic questions with out-of-order arrivals. ID 12 has both a gain and a loss.
+.lake/build/bin/arrow-panel --rows examples/arc-agreement.json
+lake env lean -DwarningAsError=true examples/ArcAgreement.lean
+# IDs 232 and 1836. Every model keeps one correct answer and changes both choices.
 ```
+
+The [two-row proof](examples/ArcAgreement.lean) starts at sliced Arrow
+buffers and recovers all twelve worker positions. The answer labels
+come from the measured runs. The worker order is simulated.
 
 Use [the Python adapter](docs/panel.md#pyarrow) for your own integer
 decision columns. It accepts independently ordered, sliced and chunked

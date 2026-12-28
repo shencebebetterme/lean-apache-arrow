@@ -183,6 +183,9 @@ membership changes coincide with changed outputs.
 answer and prove invariance under independent permutations of each model's
 baseline and candidate. The [ARC replay](arc.md) checks the result on
 measured choices and binds the exported Lean statement to every normalized row.
+[DeliveryOrder](../Arrow/DeliveryOrder.lean) establishes that reassembly of
+intact ID and prediction slices in any order preserves join acceptance
+and the complete logical result.
 
 ## Specification to source
 

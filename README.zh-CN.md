@@ -30,9 +30,12 @@ Python 命令的 `--save-take order.arrow` 可以[导出唯一的重排行号](d
 
 ```sh
 lake build
-.lake/build/bin/arrow-panel --rows examples/panel.json
-# 仓库内三道合成题，四张预测表独立排序，ID 12 对应一失一得。
+.lake/build/bin/arrow-panel --rows examples/arc-agreement.json
+lake env lean -DwarningAsError=true examples/ArcAgreement.lean
+# 全局 ID 232 与 1836。每个模型都答对一次，六个选项全部变化。
 ```
+
+这份[两行证明](examples/ArcAgreement.lean)从带位图和非零偏移的 Arrow 缓冲区开始，确认 12 个预测来源位置、六次改选和每个模型不变的总答对数。选项来自实测，分片送达顺序为模拟。ID 和预测成对切片并重排时，[通用定理](Arrow/DeliveryOrder.lean)同时保证联结的接受或拒绝结论与全部逻辑结果不变。
 
 将两个仓库放在同一目录，按下列命令[重放实测证据](docs/arc.md#replay-without-weights)，无需权重。
 
@@ -43,7 +46,7 @@ python3 -m venv .venv
   --records --models qwen q3 --certify --output arc-run
 ```
 
-脚本并发读取 Parquet，按不同顺序重组批次，逐题检查 PyArrow.take、DuckDB 与 Lean 找到的原始行号、选项和变化。在 `--output` 指定的私有目录中，`questions.parquet` 保留逐题明细，`patterns.parquet` 保存每种模型间变化组合的完整样本 ID 列表、计数和首个 ID。具体证明覆盖排序后的样本 ID、选项、变化类型、计数和所有组合的精确成员，独立从 Lean 导出项读回核对后交给 Nanoda。通用定理证明 ID 与预测一同切片、重排和重组时，成功联结的逻辑结果不变。文件解析、模型运行及真实内存地址由外部程序处理。
+脚本并发读取 Parquet，按不同顺序重组批次，逐题检查 PyArrow.take、DuckDB 与 Lean 找到的原始行号、选项和变化。在 `--output` 指定的私有目录中，`questions.parquet` 保留逐题明细，`patterns.parquet` 保存每种模型间变化组合的完整样本 ID 列表、计数和首个 ID。具体证明覆盖排序后的样本 ID、选项、变化类型、计数和所有组合的精确成员，独立从 Lean 导出项读回核对后交给 Nanoda。文件解析、模型运行及真实内存地址由外部程序处理。
 
 ### 批内同伴改变，没换位置的样本也可能改判
 

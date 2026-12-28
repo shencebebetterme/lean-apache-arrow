@@ -117,7 +117,12 @@ buffers, including hidden or out-of-window data.
   the ID and prediction columns into paired views, permuting the pieces
   and concatenating the resulting chunks. `coverage` includes the last
   remainder. `storage` preserves the underlying buffers through every
-  split. `invariant` applies to successful joins with any such deliveries.
+  split. [DeliveryOrder](../Arrow/DeliveryOrder.lean) proves the stronger
+  end-to-end result `DeliveredTracks.join_eq`. Reordering intact slices
+  independently across all models and runs preserves the entire optional
+  logical matrix, including rejection of null, duplicate or mismatched IDs.
+  It requires rectangular input tables, with each ID and prediction
+  column pair of equal length.
 * [PanelReplay](../Arrow/PanelReplay.lean) checks [concrete ARC
   certificates](arc.md#what-the-certificate-checks) with actual input
   choices and reported outcomes. [Patterns](../Arrow/Patterns.lean) proves
