@@ -27,6 +27,7 @@ if (( pyarrow )); then
     "$PYTHON" tests/pyarrow_diff.py
     "$PYTHON" tests/dictionary_diff.py
     "$PYTHON" tests/keyed_diff.py
+    "$PYTHON" tests/tokens_diff.py
     "$PYTHON" tests/keyed_replay.py
     "$PYTHON" scripts/dictionary_demo.py
 fi

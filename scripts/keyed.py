@@ -14,10 +14,11 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 if __package__:
-    from . import audit
+    from . import audit, token_reference
     from .certify import certify, save_certificate
 else:
     import audit
+    import token_reference
     from certify import certify, save_certificate
 
 Vector = pa.Array | pa.ChunkedArray
@@ -45,7 +46,7 @@ def _positions(ids: list[int]) -> tuple[dict[int, int], dict]:
 
 
 def _reference(
-    ids: Vector, values: Vector, other_ids: Vector, other_values: Vector, *, take_indices: bool
+    ids: Vector, values: Vector, other_ids: Vector, other_values: Vector, *, take_indices: bool, tokens: bool
 ) -> dict:
     """Use a hash join plus PyArrow.take, independently of Lean's sort/merge."""
     left, right = ids.to_pylist(), other_ids.to_pylist()
@@ -74,9 +75,15 @@ def _reference(
     if pc.take(other_ids, take).to_pylist() != left:
         raise ValueError("PyArrow.take did not recover the source ID order")
     expected = audit.normalized(audit.decoded(values).to_pylist())
+    if tokens:
+        problem = token_reference.invalid(expected, other_values.to_pylist())
+        if problem:
+            return {"invalid": problem}
     actual = audit.normalized(pc.take(audit.decoded(other_values), take).to_pylist())
     rows = [i for i, (a, b) in enumerate(zip(expected, actual, strict=True)) if a != b]
     result = {"rows": rows, "moved_count": sum(i != j for i, j in enumerate(order))}
+    if tokens:
+        result["tokens"] = token_reference.reference(left, order, expected, actual, rows)
     if take_indices:
         result["take_indices"] = order
     if rows:
@@ -90,9 +97,9 @@ def _check_result(ref, lean, status, length, limit, reveal):
         raise ValueError("PyArrow and Lean disagree on the gather permutation")
     if "invalid" in ref:
         error = lean.get("error", {})
-        if (status != 2 or lean.get("ok") is not False or "diff" in lean
+        if (status != 2 or lean.get("ok") is not False or "diff" in lean or "tokens" in lean
                 or any(error.get(k) != v for k, v in ref["invalid"].items())):
-            raise ValueError("PyArrow and Lean disagree on the ID contract")
+            raise ValueError("PyArrow and Lean disagree on why the comparison was rejected")
         return
 
     rows = ref["rows"]
@@ -126,6 +133,7 @@ def check_keyed(
     summary: bool = False,
     trace: bool = False,
     take_indices: bool = False,
+    tokens: bool = False,
     save: Path | None = None,
     certificate_dir: Path | None = None,
 ) -> dict:
@@ -134,6 +142,7 @@ def check_keyed(
     Invalid keys return a rejection without 'diff' or a certificate. A valid
     comparison can prove either equality or the complete list of changed rows.
     Set take_indices=True to retain the candidate positions in source ID order.
+    Set tokens=True to verify the earliest differing token of each request.
     Snapshots and proof files include all original buffers and hidden bytes.
     """
     if diff_limit is None:
@@ -141,6 +150,9 @@ def check_keyed(
     audit.validate_limit(diff_limit)
     if not all(pa.types.is_integer(c.type) for c in (expected_ids, candidate_ids)):
         raise ValueError("IDs must be integer columns")
+    if tokens:
+        token_reference.validate_layout(expected_values.type)
+        token_reference.validate_layout(candidate_values.type)
     left, right = map(audit.value_type, (expected_values.type, candidate_values.type))
     if left != right and not (pa.types.is_integer(left) and pa.types.is_integer(right)):
         raise ValueError(f"incompatible prediction types {left} and {right}")
@@ -158,22 +170,32 @@ def check_keyed(
         command.append("--trace")
     if take_indices:
         command.append("--take-indices")
+    if tokens:
+        command.append("--tokens")
     process = subprocess.run(command, input=raw, capture_output=True, check=False)
     if process.returncode not in (0, 1, 2) or not process.stdout:
         raise RuntimeError(f"arrow-slice failed ({process.returncode}): {process.stderr.decode(errors='replace')}")
     lean = json.loads(process.stdout)
-    ref = _reference(expected_ids, expected_values, candidate_ids, candidate_values, take_indices=take_indices)
-    _check_result(ref, lean, process.returncode, len(expected_ids), diff_limit, trace and not summary)
+    ref = _reference(expected_ids, expected_values, candidate_ids, candidate_values,
+                     take_indices=take_indices, tokens=tokens)
+    _check_result(ref, lean, process.returncode, len(expected_ids), diff_limit, trace and not summary and not tokens)
+    if "tokens" in ref:
+        token_reference.verify(ref["tokens"], lean.get("tokens"), expected_values, candidate_values,
+                               diff_limit, summary, trace)
     report = {
         "ok": lean["ok"], "pyarrow": pa.__version__, "input_rows": len(expected_ids),
         "candidate_rows": len(candidate_ids), "lean": lean,
     }
     if certificate_dir is not None and "invalid" not in ref:
-        proof, record = certify(raw, by_id=True)
+        proof, record = certify(raw, by_id=True, tokens=tokens)
         if (record["diff"] != {**lean["diff"], "rows": ref["rows"]}
                 or record["moved_count"] != ref["moved_count"] or record["matches"] != lean["ok"]):
             raise ValueError("certificate and PyArrow disagree")
+        if tokens and record["tokens"] != ref["tokens"]:
+            raise ValueError("token certificate and PyArrow disagree")
         save_certificate(Path(certificate_dir), proof, record, snapshot=raw)
+        if tokens and (summary or not trace):
+            record = {**record, "tokens": token_reference.redact(record["tokens"])}
         report["certificate"] = record
     return report
 
@@ -208,6 +230,7 @@ def check_files(
     summary: bool = False,
     trace: bool = False,
     take_indices: bool = False,
+    tokens: bool = False,
     save: Path | None = None,
     certificate_dir: Path | None = None,
 ) -> dict:
@@ -215,7 +238,7 @@ def check_files(
     if not candidates:
         raise ValueError("supply at least one candidate partition")
     if batch_size is None:
-        batch_size = 128 if certificate_dir is not None else 65536
+        batch_size = 65536 if certificate_dir is None else (16 if tokens else 128)
     if type(batch_size) is not int or not 0 < batch_size < 1 << 63:
         raise ValueError("batch_size must be a positive signed 64-bit integer")
     source = _read(expected, id_column, column, batch_size)
@@ -224,7 +247,7 @@ def check_files(
              for path in candidates]
     actual = [_concat(col) for col in zip(*parts, strict=True)]
     return check_keyed(*source, *actual, summary=summary, trace=trace, diff_limit=diff_limit,
-                       take_indices=take_indices, save=save, certificate_dir=certificate_dir)
+                       take_indices=take_indices, tokens=tokens, save=save, certificate_dir=certificate_dir)
 
 
 def _save_take(path: Path, indices: list[int]) -> None:
@@ -245,10 +268,13 @@ def main() -> int:
     parser.add_argument("--candidate-id", help="candidate ID column name (defaults to --id)")
     parser.add_argument("--candidate-column", help="candidate prediction column (defaults to --column)")
     parser.add_argument("--batch-size", type=audit.nonnegative,
-                        help="Parquet rows per physical block (128 with --certify, otherwise 65536)")
+                        help="Parquet rows per block (65536, or 128 for proofs and 16 for token proofs)")
     parser.add_argument("--diff-limit", type=audit.nonnegative, default=10,
                         help="maximum expected row positions in the native report (default 10)")
-    parser.add_argument("--trace", action="store_true", help="reveal first ID, values and physical addresses")
+    parser.add_argument("--tokens", action="store_true",
+                        help="verify first differences of generated List<int32> values, including strict prefixes")
+    parser.add_argument("--trace", action="store_true",
+                        help="reveal the first ID, values and addresses. Token mode reveals retained witness IDs and tokens, including all certified changes")
     parser.add_argument("--summary", action="store_true", help="omit ID and payload even with --trace")
     parser.add_argument("--save-take", type=Path, metavar="INDICES.arrow",
                         help="write the complete candidate order to a new private Arrow IPC file")
@@ -260,14 +286,14 @@ def main() -> int:
                              candidate_id=args.candidate_id, candidate_column=args.candidate_column,
                              batch_size=args.batch_size, summary=args.summary, trace=args.trace,
                              diff_limit=args.diff_limit, save=args.save, certificate_dir=args.certify,
-                             take_indices=args.save_take is not None)
+                             take_indices=args.save_take is not None, tokens=args.tokens)
         if args.save_take is not None and "take_indices" in report["lean"]:
             _save_take(args.save_take, report["lean"].pop("take_indices"))
         print(json.dumps(report, separators=(",", ":")))
         if "diff" not in report["lean"]:
             return 2
         return 0 if report["ok"] else 1
-    except (OSError, ValueError, LookupError, TypeError, StopIteration, RuntimeError, OverflowError) as exc:
+    except (OSError, ValueError, LookupError, pa.ArrowException, TypeError, StopIteration, RuntimeError, OverflowError) as exc:
         print(f"keyed: {exc}", file=sys.stderr)
         return 2
 

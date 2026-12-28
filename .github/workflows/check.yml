@@ -35,5 +35,7 @@ jobs:
         run: python3 scripts/keyed_scale.py --rows 1000000 --partitions 8
       - name: Replay matching and stale ONNX writebacks against PyArrow and DuckDB
         run: python3 scripts/inference_demo.py --certify
+      - name: Check all first-token divergences in two generation exports with Lean and DuckDB
+        run: python3 scripts/generation_demo.py --certify
       - name: Replay exported theorem proofs with Nanoda
         run: python3 scripts/replay.py

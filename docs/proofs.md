@@ -173,6 +173,8 @@ the implementation and are separate from the functional correctness proofs.
 The [by-ID proof guide](keyed.md#what-the-certificate-proves) covers unique
 ID validation, total gathers, exact changed positions and independently
 replayed block proofs. The same diff scan compares the aligned payloads.
+[Token proofs](tokens.md#proof-scope) connect child slices to physical
+int32 bytes and certify the first divergence for every changed generation.
 
 ## Specification to source
 

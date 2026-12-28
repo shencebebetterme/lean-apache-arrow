@@ -45,6 +45,8 @@ python3 scripts/certify.py --by-id --tokens examples/tokens.json --output genera
 Both commands exit 1 for this comparison. The certificate includes every
 request that changed and its earliest differing token. A missing token
 in a strict prefix is distinct from token zero.
+See the [token comparison guide](tokens.md) for the trace, Parquet workflow
+and the Qwen2.5 generation example.
 
 ## Check complete partitioned files
 
@@ -148,7 +150,7 @@ Nested slice plans and nested candidates are rejected.
   the Arrow schema of a zero-batch file. A native empty chunk list has no
   physical type to inspect.
 * The value column must have one slot per ID. Null predictions are valid
-  payloads. A null differs from an empty value. Top-level integers of
+  payloads in ordinary mode. Token mode rejects them. A null differs from an empty value. Top-level integers of
   different widths or signedness are compared as mathematical integers
   without a cast. A signed -1 differs from unsigned 255. Other layouts use
   [the ordinary decoded value rules](protocol.md#checking-a-candidate).
@@ -162,7 +164,8 @@ Nested slice plans and nested candidates are rejected.
 * A value difference adds `error.code = "row_mismatch"`, `row`, `candidate_row`,
   `expected` and `actual`. The first witness remains available at N = 0.
   Candidate positions are global across files. `--trace` reveals the first
-  differing ID, values and physical prediction addresses. `--summary` hides
+  differing ID, values and physical prediction addresses. In `--tokens` mode
+  the ID and individual token pair appear in `tokens.first`. `--summary` hides
   IDs and values even with `--trace`. Standard reports omit payloads and IDs.
 * A rejected comparison has no `diff`. `column_length` reports unequal
   ID/value lengths. `null_id` gives the first null. `duplicate_id` gives
@@ -212,7 +215,7 @@ All Lean names below belong to `Arrow.Keyed` unless qualified.
 `Proof.lean` and `report.json`. The report includes `matches`, `moved_count`,
 the full `diff` (all indices regardless of `--diff-limit`), SHA-256 digests of
 the snapshot and proof, seven `ArrowKeyedCase` theorem roots and the checked
-declaration count. Lean, leanchecker and Nanoda check the proof. Both a
+declaration count. Token mode adds eight more roots. Lean, leanchecker and Nanoda check the proof. Both a
 match and a mismatch are certifiable. A mismatch proves the absence of
 a permutation preserving every ID/value pair.
 
@@ -230,8 +233,8 @@ hidden, masked and out-of-window content. `--summary` does not redact files.
 Native alignment sorts lists, then performs a linear comparison. The adapter
 also materializes complete Arrow columns, a snapshot, an independent hash
 join and gathered arrays. A bounded report does not bound memory. The
-adapter uses Parquet batches of 128 rows during certification and 65,536
-otherwise. Override with `--batch-size`. IPC and in-memory arrays retain
+adapter uses Parquet batches of 128 rows during ordinary certification,
+16 rows during token certification and 65,536 otherwise. Override with `--batch-size`. IPC and in-memory arrays retain
 their original chunks. Large concrete proofs can exhaust memory. Use
 the native comparison on large files and replay bounded cases as needed.
 

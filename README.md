@@ -1,6 +1,6 @@
 # Lean Arrow
 
-[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md)
+[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md)
 
 **Check a zero-copy slice down to its bitmap bit and byte range.** A column
 adapter can return the right number of rows while quietly turning a null into an
@@ -29,6 +29,25 @@ comparing predictions. Use `--certify DIR` for a replayable proof of the
 exact assignment across all partitions, including every changed row.
 [Export the unique take vector](docs/keyed.md#restore-the-candidates-source-order)
 with `--save-take order.arrow` to restore a worker table in PyArrow.
+
+### Which generated token changed first?
+
+In a [Qwen2.5 greedy generation run](docs/tokens.md#measured-qwen25-generation-exports),
+both worker exports reversed all 128 requests. The negative control changed
+128 sequences. The repaired export preserved all 1,760 reference tokens.
+For the France-capital request, ID 0 moved to candidate row 127. The first
+five tokens agreed, then token 12095 became 279.
+
+```sh
+lake build
+.lake/build/bin/arrow-slice --by-id --tokens --trace examples/tokens.json
+# Exit 1. This smaller fixture covers a substitution and both strict-prefix cases.
+```
+
+[Replay an offline Parquet demo](docs/tokens.md) with Lean, PyArrow and
+DuckDB, or point the gate at your own generated `List<int32>` column.
+`--certify` checks the complete list of earliest divergences and both
+token totals, including empty sequences and missing suffixes.
 
 ### An ONNX writeback with identical class counts
 

@@ -1,6 +1,6 @@
 # Lean Arrow · 用 Lean 验证 Arrow 零拷贝切片
 
-[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md)
+[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md)
 
 一列数据切片后，行数正确，内容也可能出错。例如，读取器若忘了给有效性位图加上列的物理偏移，就会把 null 当成有效数据。这个项目提供一个从原始缓冲区读取值的 Lean 参考实现，配套给出切片等价性证明和 PyArrow 对照工具。
 
@@ -21,6 +21,33 @@ lake build
 [分区文件接口](docs/keyed.md)先拒绝空 ID、重复、缺失及多余的 ID，再与 PyArrow.take 逐行核对。
 加上 `--certify DIR` 即可生成可独立回放的 Lean 证明，覆盖所有分区以及完整的差异行清单。
 Python 命令的 `--save-take order.arrow` 可以[导出唯一的重排行号](docs/keyed.md#restore-the-candidates-source-order)，让 PyArrow 按原表 ID 顺序恢复整个候选表。重排会保留已写错的预测值。
+
+### 从逐条生成结果找到第一个变化的 token
+
+在[一次 Qwen2.5 贪婪生成实测](docs/tokens.md#measured-qwen25-generation-exports)中，两个候选文件都逆序写回 128 个请求，列为 `sample_id: int64` 和 `tokens: list<int32>`。序列不含提示词，保留生成的 EOS。负对照中 128 条序列均发生变化。修复后 1,760 个生成 token 逐条一致。
+
+| 导出结果 | 总 token 数 | 按 ID 比较的差异请求数 | 首个分歧下标及请求数 |
+| --- | ---: | ---: | --- |
+| 负对照 | 2,024 | 128 | 下标 0 有 107 条，1 有 14 条，2 有 4 条，3 有 2 条，5 有 1 条 |
+| 修复后 | 1,760 | 0 | 无 |
+
+以询问法国首都的请求为例，ID 0 从原表第 0 行移到候选表第 127 行。前五个 token 相同，第六个从 12095 变成 279，整条序列长度从 8 变为 16。两份结果都通过了 Lean、leanchecker 和 Nanoda 的完整回放。证明从 Arrow 缓冲区开始，只覆盖本次导出的序列。模型执行、分词、Parquet 解析与生成质量在证明范围以外。
+
+下列命令生成一个无需模型的 18 行 Parquet 对照案例，含两处替换、两处提前停止和一处多余后缀。脚本用 DuckDB 按 ID 连接，并与 PyArrow.take 和 Lean 核对所有分歧。两个对照均符合预期时脚本返回 0。
+
+```sh
+lake build
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-duckdb.txt
+.venv/bin/python scripts/generation_demo.py --certify --trace --output generation-run
+.venv/bin/python scripts/keyed.py generation-run/reference.parquet --id sample_id --column tokens \
+  --candidate generation-run/raw.parquet --tokens --trace --diff-limit 2 --certify generation-proof
+python3 scripts/certify.py --by-id --tokens generation-proof/snapshot.json --output replay
+```
+
+最后两条命令预期返回 1，表示发现并证明了差异。用 `repaired.parquet` 比较时返回 0。ID 为空、重复、缺失或额外出现，列表为空值、可见 token 为 null 或负数，均拒绝比较并返回 2。合法的空列表 `[]` 与 `[0]` 有区别，短序列只有完全匹配长序列前缀才算提前停止。
+
+检查自己的数据可重复指定 `--candidate`，也可用 `--candidate-id request_id` 改候选列名。`lean.tokens.first` 给出按原表顺序首次发生变化的请求，`index` 从 0 开始。`--trace` 展示差异 token 及首处物理字节区间，`--summary` 隐藏 ID 和 token 值。显示上限只限制原生报告。证书文件始终含完整差异与原始字节，独立回放命令也会输出每条变化的 ID 和 token。请使用新建的私有目录。[输入约定、切片示例与证明](docs/tokens.md)。
 
 ### 用真正的 ONNX 推理输出复现错位
 
