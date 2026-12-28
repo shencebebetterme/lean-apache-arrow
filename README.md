@@ -1,6 +1,6 @@
 # Lean Arrow
 
-[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md) · [Batch membership](docs/batches.md)
+[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md) · [Batch membership](docs/batches.md) · [Multi-model joins](docs/panel.md)
 
 **Check a zero-copy slice down to its bitmap bit and byte range.** A column
 adapter can return the right number of rows while quietly turning a null into an
@@ -29,6 +29,28 @@ comparing predictions. Use `--certify DIR` for a replayable proof of the
 exact assignment across all partitions, including every changed row.
 [Export the unique take vector](docs/keyed.md#restore-the-candidates-source-order)
 with `--save-take order.arrow` to restore a worker table in PyArrow.
+
+### The same question can improve one model and break another
+
+On [ARC-Challenge row 11](docs/arc.md), the correct answer is A. In two
+captured INT8 runs, Qwen2.5 changes from A to D and Qwen3 from D to A.
+One answer stays correct in total. The two models exchange places.
+
+Across 3,548 questions, the models change in opposite directions on
+**222**. They move together to a new unanimous choice on 99. Joining by
+split-local row alone would create 5,892 pairs. The [DuckDB and Arrow
+audit](docs/arc.md#replay-without-weights) checks every model and file
+position against Lean and can independently replay every aligned choice.
+
+```sh
+lake build
+.lake/build/bin/arrow-panel --rows examples/panel.json
+# Three synthetic questions with out-of-order arrivals. ID 12 has both a gain and a loss.
+```
+
+Use [the Python adapter](docs/panel.md#pyarrow) for your own integer
+decision columns. It accepts independently ordered, sliced and chunked
+tables with one answer per ID.
 
 ### A prediction changes even though its row stays put
 

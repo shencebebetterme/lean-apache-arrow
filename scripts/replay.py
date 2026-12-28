@@ -72,7 +72,7 @@ def confirm(stream, requested):
         raise ValueError("missing theorem records: " + ", ".join(".".join(t) for t in sorted(missing)))
 
 
-def replay(module, roots, work=None):
+def replay(module, roots, work=None, *, bind=None):
     """Check that every requested theorem and its dependencies reach Nanoda."""
     with tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp) / "nanoda.json"
@@ -81,6 +81,9 @@ def replay(module, roots, work=None):
             invoke("leanexport", module, "--", *roots, stdout=stream, work=work)
             stream.seek(0)
             confirm(stream, roots)
+            if bind is not None:
+                stream.seek(0)
+                bind(stream)
             stream.seek(0)
             result = invoke("nanoda_bin", str(config), stdin=stream, work=work).decode()
     match = re.search(r"Checked ([0-9]+) declarations with no errors", result)

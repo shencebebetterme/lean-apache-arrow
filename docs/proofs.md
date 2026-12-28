@@ -181,7 +181,8 @@ membership changes coincide with changed outputs.
 
 [Multi-model proofs](panel.md#what-lean-proves) recover every ID and
 answer and prove invariance under independent permutations of each model's
-baseline and candidate.
+baseline and candidate. The [ARC replay](arc.md) checks the result on
+measured choices and binds the exported Lean statement to every normalized row.
 
 ## Specification to source
 

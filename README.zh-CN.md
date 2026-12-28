@@ -1,6 +1,6 @@
 # Lean Arrow · 用 Lean 验证 Arrow 零拷贝切片
 
-[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md) · [批内同伴检查](docs/batches.md)
+[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md) · [批内同伴检查](docs/batches.md) · [多模型联结](docs/panel.md)
 
 一列数据切片后，行数正确，内容也可能出错。例如，读取器若忘了给有效性位图加上列的物理偏移，就会把 null 当成有效数据。这个项目提供一个从原始缓冲区读取值的 Lean 参考实现，配套给出切片等价性证明和 PyArrow 对照工具。
 
@@ -21,6 +21,27 @@ lake build
 [分区文件接口](docs/keyed.md)先拒绝空 ID、重复、缺失及多余的 ID，再与 PyArrow.take 逐行核对。
 加上 `--certify DIR` 即可生成可独立回放的 Lean 证明，覆盖所有分区以及完整的差异行清单。
 Python 命令的 `--save-take order.arrow` 可以[导出唯一的重排行号](docs/keyed.md#restore-the-candidates-source-order)，让 PyArrow 按原表 ID 顺序恢复整个候选表。重排会保留已写错的预测值。
+
+### 同一道题，一个模型答对了，另一个却改错了
+
+[ARC-Challenge 第 11 行](docs/arc.md)的正确选项是 A。切换 INT8 计算路径后，Qwen2.5 从 A 改成 D，Qwen3 从 D 改成 A。两侧总共都答对一次。3,548 道题中，**222 道**出现这种一得一失，另有 99 道两个模型从一致选择改成另一个一致选择。仅按各子集内的行号连接会得到 5,892 对记录。
+
+```sh
+lake build
+.lake/build/bin/arrow-panel --rows examples/panel.json
+# 仓库内三道合成题，四张预测表独立排序，ID 12 对应一失一得。
+```
+
+将两个仓库放在同一目录，按下列命令[重放实测证据](docs/arc.md#replay-without-weights)，无需权重。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-duckdb.txt
+.venv/bin/python scripts/arc_panel.py ../lean-quantization/examples/arc/evidence \
+  --records --models qwen q3 --certify --output arc-run
+```
+
+脚本并发读取 Parquet，按不同顺序重组批次，逐题检查 PyArrow.take、DuckDB 与 Lean 找到的原始行号、选项和变化。在 `--output` 指定的私有目录中，`questions.parquet` 保留逐题明细，`patterns.parquet` 按模型间变化组合计数。具体证明覆盖排序后的样本 ID、选项、变化类型和计数，独立从 Lean 导出项读回核对后交给 Nanoda。通用定理证明 ID 与预测一同切片、重排和重组时，成功联结的逻辑结果不变。文件解析、模型运行及真实内存地址由外部程序处理。
 
 ### 批内同伴改变，没换位置的样本也可能改判
 

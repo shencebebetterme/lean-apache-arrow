@@ -23,9 +23,9 @@ can all use different physical orders.
 | 8 | 2 | 0 → 1 | 1 → 1 | Both models still miss. One changes its vote and now both give the same wrong answer. |
 | 3 | 0 | 0 → 0 | 0 → 0 | Both remain correct. |
 
-The example has three changed votes but neither model count nor the total
-number of correct answers explains what happened. On ID 12 the errors even
-move between models.
+The total number of correct answers stays fixed despite three changed
+votes. On ID 12 the errors even move between models. The same pattern
+appears in the [measured ARC study](arc.md).
 
 ### Native interface
 
@@ -58,6 +58,19 @@ with at least one gain and at least one loss. A question can be both
 which could be wrong. The fields `baseline_rows` and `candidate_rows` give
 the source positions in each model table. Positions start at zero in the
 concatenation of its visible chunks.
+
+The `agreement` value classifies the two sets of choices.
+
+| Agreement | Before | After |
+| --- | --- | --- |
+| `same_choice` | One choice | Same single choice |
+| `new_choice` | One choice | Different single choice |
+| `split` | One choice | Several choices |
+| `converged` | Several choices | One choice |
+| `neither` | Several choices | Several choices |
+
+For example, `same_choice` can describe a shared error. A vote matrix can
+also be `stable` and show `neither` if each model keeps its own answer.
 
 ### PyArrow
 
@@ -94,11 +107,20 @@ buffers, including hidden or out-of-window data.
 * [Migration](../Arrow/Migration.lean) characterizes all five transitions,
   mixed changes, unanimity and opposing changes. `Exact.opposite_disagrees`
   proves that gains and losses on the same question imply disagreement
-  both before and after.
+  both before and after. `new_choice_all` shows that a move from one
+  unanimous choice to another changes every vote.
 * [PanelOrder](../Arrow/PanelOrder.lean) proves under `Exact.invariant` that
   independently rearranging any complete tables while preserving their
   ID/choice pairs preserves the entire logical matrix. The answer key and
   model order must remain fixed. Physical positions may change.
+* [Delivery](../Arrow/Delivery.lean) derives this condition from splitting
+  the ID and prediction columns into paired views, permuting the pieces
+  and concatenating the resulting chunks. `coverage` includes the last
+  remainder. `storage` preserves the underlying buffers through every
+  split. `invariant` applies to successful joins with any such deliveries.
+* [PanelReplay](../Arrow/PanelReplay.lean) checks [concrete ARC
+  certificates](arc.md#what-the-certificate-checks) with actual input
+  choices and reported outcomes.
 
 The universal proofs start at validated Arrow views. They apply to any
 finite number of models and inputs. They do not establish that a model
