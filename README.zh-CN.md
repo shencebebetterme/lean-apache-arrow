@@ -26,6 +26,8 @@ Python 命令的 `--save-take order.arrow` 可以[导出唯一的重排行号](d
 
 [ARC-Challenge 第 11 行](docs/arc.md)的正确选项是 A。切换 INT8 计算路径后，Qwen2.5 从 A 改成 D，Qwen3 从 D 改成 A。两侧总共都答对一次。3,548 道题中，**222 道**出现这种一得一失，另有 99 道两个模型从一致选择改成另一个一致选择。仅按各子集内的行号连接会得到 5,892 对记录。
 
+[再加入 Helium](docs/arc.md#two-identical-vote-changes-with-opposite-effects) 后，只有两道题从全体一致改成了另一个全体一致的选项。两题都是三个模型全部从 A 改为 B。Challenge 第 232 行从全对变全错，Easy 第 664 行从全错变全对。单看两题合计，每个模型仍然各答对一次。
+
 ```sh
 lake build
 .lake/build/bin/arrow-panel --rows examples/panel.json
@@ -41,7 +43,7 @@ python3 -m venv .venv
   --records --models qwen q3 --certify --output arc-run
 ```
 
-脚本并发读取 Parquet，按不同顺序重组批次，逐题检查 PyArrow.take、DuckDB 与 Lean 找到的原始行号、选项和变化。在 `--output` 指定的私有目录中，`questions.parquet` 保留逐题明细，`patterns.parquet` 按模型间变化组合计数。具体证明覆盖排序后的样本 ID、选项、变化类型和计数，独立从 Lean 导出项读回核对后交给 Nanoda。通用定理证明 ID 与预测一同切片、重排和重组时，成功联结的逻辑结果不变。文件解析、模型运行及真实内存地址由外部程序处理。
+脚本并发读取 Parquet，按不同顺序重组批次，逐题检查 PyArrow.take、DuckDB 与 Lean 找到的原始行号、选项和变化。在 `--output` 指定的私有目录中，`questions.parquet` 保留逐题明细，`patterns.parquet` 保存每种模型间变化组合的完整样本 ID 列表、计数和首个 ID。具体证明覆盖排序后的样本 ID、选项、变化类型、计数和所有组合的精确成员，独立从 Lean 导出项读回核对后交给 Nanoda。通用定理证明 ID 与预测一同切片、重排和重组时，成功联结的逻辑结果不变。文件解析、模型运行及真实内存地址由外部程序处理。
 
 ### 批内同伴改变，没换位置的样本也可能改判
 

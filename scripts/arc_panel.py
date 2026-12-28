@@ -20,11 +20,11 @@ import pyarrow.parquet as pq
 
 if __package__:
     from .arc_records import SPLITS, reconstruct
-    from .certify_panel import certify
+    from .certify_panel import by_events, certify, check_patterns
     from .panel import Decisions, Track, check_panel
 else:
     from arc_records import SPLITS, reconstruct
-    from certify_panel import certify
+    from certify_panel import by_events, certify, check_patterns
     from panel import Decisions, Track, check_panel
 
 FIELDS = ["sample_id", "split", "row", "choices", "gold", "prediction"]
@@ -255,21 +255,26 @@ def run(root, models, baseline, variants, out, *, jobs=4, workers=3, chunk=61, s
         pq.write_table(matrix, out / "questions.parquet", row_group_size=128)
         db.register("matrix", matrix)
         db.execute("""
-            COPY (SELECT variant, events, count(*) AS questions, min(sample_id) AS first_id
-                  FROM matrix GROUP BY variant, events ORDER BY variant, questions DESC, events)
+            COPY (SELECT variant, models, events, count(*) AS questions, min(sample_id) AS first_id,
+                         list(sample_id ORDER BY sample_id) AS sample_ids
+                  FROM matrix GROUP BY variant, models, events ORDER BY variant, questions DESC, events)
             TO ? (FORMAT PARQUET)
         """, [str(out / "patterns.parquet")])
     for i, k, path in inputs:
         if hashlib.sha256(path.read_bytes()).hexdigest() != deliveries[i, k].stats["sha256"]:
             raise ValueError(f"export changed during the audit: {path}")
-    if proofs:
-        for name, variant in result["variants"].items():
-            proof = certify(out / "questions.parquet", name, out / f"proof-{name}")
-            if (proof["questions"] != n or proof["models"] != models or
+    patterns = out / "patterns.parquet"
+    for k, (name, variant) in enumerate(result["variants"].items()):
+        if proofs:
+            proof = certify(out / "questions.parquet", name, out / f"proof-{name}", patterns=patterns)
+            if (proof["questions"] != n or proof["models"] != models
+                    or proof["distinct_patterns"] != variant["distinct_patterns"] or
                     any(variant.get(key, variant["agreement"].get(key)) != count
                         for key, count in proof["counts"].items())):
                 raise ValueError("certificate and joined summary disagree")
             variant["certificate"] = proof
+        else:
+            check_patterns(patterns, name, models, by_events(questions[k*n:(k+1)*n]))
     (out / "report.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 

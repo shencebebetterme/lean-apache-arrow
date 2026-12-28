@@ -137,6 +137,15 @@ import Lean
 #print axioms Arrow.Panel.Replay.next_ordered
 #print axioms Arrow.Panel.Replay.checked
 #print axioms Arrow.Panel.Replay.Verified.concat
+#print axioms Arrow.Panel.Replay.Question.Valid.events
+#print axioms Arrow.Panel.Replay.Groups.lookup_build
+#print axioms Arrow.Panel.Replay.Groups.exact_ids
+#print axioms Arrow.Panel.Replay.Groups.equal_iff
+#print axioms Arrow.Panel.outcome_mixed
+#print axioms Arrow.Panel.same_choice_stable
+#print axioms Arrow.Panel.Replay.Question.partition
+#print axioms Arrow.Panel.Replay.aggregate_partition
+#print axioms Arrow.Panel.Replay.Verified.partition
 
 open Lean in
 run_cmd do

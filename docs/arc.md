@@ -1,6 +1,6 @@
 # Did a CPU change help one model and hurt another on the same question?
 
-[Lean Quantization](https://github.com/shencebebetterme/lean-quantization/tree/24a877c4b0ec278cf0fa0788ad68c2ddeb43d8a8/examples/arc)
+[Lean Quantization](https://github.com/shencebebetterme/lean-quantization/tree/05883d45cdb7b55229ca94989a4f416bf663f694/examples/arc)
 records the outcomes of an exact U8 recode and a direct AVX2 path on the
 same quantized weights. Join the exported choices of Qwen2.5 and Qwen3
 by question. A single accuracy number hides the following changes.
@@ -67,6 +67,43 @@ occur. The two original Parquet runs and a reconstruction from their
 packed records produced **byte-identical normalized Lean proofs** with
 different worker row numbers.
 
+## Two identical vote changes with opposite effects
+
+Add Helium with `--models qwen q3 he`. The only two questions where the
+three models begin unanimous and switch to another unanimous choice have
+exactly the same vote vectors. The results are opposite.
+
+| Split | Local row | Sample ID | Correct | Before | After | Consequence |
+| --- | ---: | ---: | --- | --- | --- | --- |
+| Challenge | 232 | 232 | A | A, A, A | B, B, B | Three losses |
+| Easy | 664 | 1,836 | B | A, A, A | B, B, B | Three gains |
+
+Across these two questions every model retains one correct answer.
+An agreement check also passes. Both checks hide the individual changes.
+
+Of 3,548 questions, exactly 363 have no flips, 1,428 have one, 1,419 have
+two and 338 have three. The number of unanimous decisions drops from
+352 to 242. At least one gain and one loss occur on 389 questions. On
+250 of those a third model keeps its own answer.
+
+To recover all 62 IDs where Qwen2.5 lost the correct choice, Qwen3
+gained it and Helium remained correct, project one combination of the
+125 observed patterns.
+
+```sh
+.venv/bin/python scripts/arc_panel.py ../lean-quantization/examples/arc/evidence \
+  --records --models qwen q3 he --certify --output arc-run/three
+.venv/bin/python - <<'PY'
+import duckdb
+row = duckdb.execute("""
+  SELECT questions, sample_ids
+  FROM 'arc-run/three/patterns.parquet'
+  WHERE events = ['loss', 'gain', 'retained']
+""").fetchone()
+assert row[0] == len(row[1]) == 62 and row[1][:3] == [11, 17, 77]
+PY
+```
+
 ## Check actual Parquet exports
 
 Pass the output root of the ARC evaluator in Lean Quantization. Use a
@@ -125,8 +162,9 @@ recoded runs on this host.
 
 The output retains `report.json`, one private buffer snapshot per variant,
 `questions.parquet` with vectors in `--models` order and
-`patterns.parquet` with counts of joint events. The latter uses the
-minimum sample ID as `first_id`. Raw snapshots can contain hidden data.
+`patterns.parquet` with each ordered event combination, all matching
+`sample_ids` in ascending order, their count and their minimum as
+`first_id`. Raw snapshots can contain hidden data.
 Use a private directory. Without `--output`, only the JSON report is kept
 on standard output.
 
@@ -137,7 +175,7 @@ after the audit, use the standalone command.
 
 ```sh
 .venv/bin/python scripts/certify_panel.py arc-run/questions.parquet \
-  --variant raw --output arc-run/recheck
+  --variant raw --patterns arc-run/patterns.parquet --output arc-run/recheck
 cmp arc-run/proof-raw/Proof.lean arc-run/recheck/Proof.lean
 ```
 
@@ -147,11 +185,26 @@ number of flips and the joint outcomes. Its nine counts cover unchanged,
 mixed, all changed, opposing results and the five agreement categories.
 The [generator](../scripts/certify_panel.py) sorts by sample ID, checks
 blocks of 64 with `decide +kernel` and joins them using `Verified.concat`.
-An ID repeated across a block boundary fails. Five roots are replayed by
-Lean's checker and Nanoda. The [export reader](../scripts/panel_export.py)
-reads the actual declaration terms, checks all normalized data and totals
-against Parquet and feeds the same stream to Nanoda. A proof about a
-different wrong answer fails even if every count and transition is the same.
+An ID repeated across a block boundary fails.
+[AgreementCounts](../Arrow/AgreementCounts.lean) proves that each group of
+counts partitions the questions for every nonempty set of models. Opposing
+changes can only occur with disagreement on both paths.
+
+[Patterns](../Arrow/Patterns.lean) proves one statement for every possible
+sequence of model events. `PanelCase.patternIds` equates the exact ID list
+in each group with selecting the questions by the actual transitions.
+An absent pattern must select no IDs. The tree visits one model at a
+time and stops at empty branches. The [CI case](../tests/arc_diff.py)
+exercises all 625 combinations of four models. The standalone command
+derives groups from the matrix and checks the external table when
+`--patterns` is supplied. The main audit always checks both tables.
+
+Seven roots are replayed by Lean's checker and Nanoda. The
+[export reader](../scripts/panel_export.py) reads the actual declaration
+terms, checks all normalized data, totals and grouped IDs against Parquet
+and feeds the same stream to Nanoda. A proof about a different wrong
+answer fails even if every count and transition is the same. Exchanging
+IDs between groups fails even if all group sizes stay fixed.
 
 This proof starts at the normalized matrix. Model and path names, split
 names, file and worker locations, buffer addresses and prompt metadata
@@ -175,7 +228,7 @@ without either sidecar is treated as supplied choices. Check the
 
 Lean Quantization checks the original binary32 scores and first winning
 positions. To replay that proof independently, run its
-[`examples/arc/prove.py`](https://github.com/shencebebetterme/lean-quantization/blob/24a877c4b0ec278cf0fa0788ad68c2ddeb43d8a8/examples/arc/prove.py)
+[`examples/arc/prove.py`](https://github.com/shencebebetterme/lean-quantization/blob/05883d45cdb7b55229ca94989a4f416bf663f694/examples/arc/prove.py)
 on each packed file from that repository. Arrow leaves the 40 score
 bytes opaque. Neither step certifies the model execution, tokenization,
 the truth of the supplied gold labels or the Parquet readers.

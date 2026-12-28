@@ -120,7 +120,9 @@ buffers, including hidden or out-of-window data.
   split. `invariant` applies to successful joins with any such deliveries.
 * [PanelReplay](../Arrow/PanelReplay.lean) checks [concrete ARC
   certificates](arc.md#what-the-certificate-checks) with actual input
-  choices and reported outcomes.
+  choices and reported outcomes. [Patterns](../Arrow/Patterns.lean) proves
+  the exact list of question IDs for every combination of transitions,
+  including an empty result for every absent combination.
 
 The universal proofs start at validated Arrow views. They apply to any
 finite number of models and inputs. They do not establish that a model

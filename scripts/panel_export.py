@@ -99,8 +99,23 @@ class Terms:
         mode = row["agreement"].replace("_choice", "Choice")
         self.call(agreement, "Arrow.Panel.Agreement." + mode)
 
+    def patterns(self, term, path=()):
+        if term not in self.apps:
+            self.call(term, BASE + "Groups.empty")
+            return
+        fn, arg = self.apps[term]
+        if self.constants.get(fn) == tuple((BASE + "Groups.ids").split(".")):
+            ids = [self.natural(k) for k in self.sequence(arg, "Nat")]
+            if ids:
+                yield path, ids
+            return
+        children = self.call(term, BASE + "Groups.branch", 5)
+        events = ("retained", "missed", "gain", "loss", "replacement")
+        for event, child in zip(events, children, strict=True):
+            yield from self.patterns(child, (*path, event))
 
-def bind(stream, rows, models, counts):
+
+def bind(stream, rows, models, counts, groups):
     terms = Terms(stream)
     *params, matrix = terms.call(terms.types["PanelCase", "verified"], BASE + "Verified", 5)
     if tuple(map(terms.natural, params)) != (models, 0, rows[-1]["sample_id"] + 1, len(rows)):
@@ -119,3 +134,13 @@ def bind(stream, rows, models, counts):
               "new_choice", "split", "converged", "neither")
     if dict(zip(fields, map(terms.natural, totals), strict=True)) != counts:
         raise ValueError("exported totals differ from Parquet")
+
+    ty, lhs, rhs = terms.call(terms.types["PanelCase", "grouped"], "Eq", 3)
+    terms.call(ty, BASE + "Groups")
+    width, collection = terms.call(lhs, BASE + "Groups.ofRows", 2)
+    source, = terms.call(collection, BASE + "Block.rows", 1)
+    terms.call(source, "PanelCase.matrix")
+    terms.call(rhs, "PanelCase.patterns")
+    if (terms.natural(width) != models
+            or dict(terms.patterns(terms.values["PanelCase", "patterns"])) != groups):
+        raise ValueError("exported event combinations and sample IDs differ from Parquet")

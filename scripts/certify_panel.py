@@ -19,8 +19,10 @@ else:
     from panel_export import bind
     from replay import invoke, replay
 
-ROOTS = ["PanelCase." + key for key in ("verified", "length", "ordered", "transitions", "totals")]
-EVENTS = {"retained", "missed", "replacement", "loss", "gain"}
+ROOTS = ["PanelCase." + key for key in (
+    "verified", "length", "ordered", "transitions", "totals", "grouped", "patternIds",
+)]
+EVENTS = ("retained", "missed", "gain", "loss", "replacement")
 AGREEMENT = {
     "same_choice": "sameChoice", "new_choice": "newChoice", "split": "split",
     "converged": "converged", "neither": "neither",
@@ -69,9 +71,50 @@ def totals_term(rows, n):
     return record(*(natural(x) for x in counts(rows, n).values()))
 
 
+def group_term(rows, n, column=0):
+    # This order is the field order of Groups.branch. Empty interior
+    # branches stop immediately, even for a panel with many models.
+    if column == n:
+        keys = " :: ".join([*(natural(r["sample_id"]) for r in rows), "[]"])
+        return f"(.ids ({keys}))"
+    if not rows:
+        return ".empty"
+    buckets = {event: [] for event in EVENTS}
+    for row in rows:
+        buckets[row["events"][column]].append(row)
+    return "(.branch " + " ".join(group_term(group, n, column + 1) for group in buckets.values()) + ")"
+
+
+def by_events(rows):
+    result = {}
+    for row in rows:
+        result.setdefault(tuple(row["events"]), []).append(row["sample_id"])
+    for keys in result.values():
+        keys.sort()
+    return result
+
+
+def check_patterns(patterns, variant, names, expected):
+    raw = patterns.read_bytes()
+    groups = pq.read_table(pa.BufferReader(raw), filters=[("variant", "=", variant)])
+    actual = {}
+    for row in groups.to_pylist():
+        key = tuple(row["events"])
+        ids = row["sample_ids"]
+        if (row["models"] != names or key in actual or not ids
+                or type(row["questions"]) is not int or row["questions"] != len(ids)
+                or type(row["first_id"]) is not int or row["first_id"] != ids[0]
+                or not all(type(i) is int for i in ids)):
+            raise ValueError("invalid model order, repeated pattern, count or first sample ID")
+        actual[key] = ids
+    if expected != actual:
+        raise ValueError("the pattern table groups the wrong sample IDs")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def render(rows, n):
     parts = [
-        "import Arrow.PanelReplay", "", "-- Private normalized choices. Model order is recorded separately.",
+        "import Arrow.Patterns", "", "-- Private normalized choices. Model order is recorded separately.",
         "namespace PanelCase", "open Arrow.Panel.Replay", "",
         "set_option maxRecDepth 32768", "set_option maxHeartbeats 20000000", "",
     ]
@@ -106,12 +149,20 @@ def render(rows, n):
         f"theorem transitions : ∀ q ∈ matrix.rows, q.Valid {n} := verified.transitions",
         f"theorem totals : aggregate matrix.rows = {totals} := by",
         "  rw [verified.totals]", "  rfl", "",
-        "#print axioms ordered", "#print axioms transitions", "#print axioms totals", "end PanelCase", "",
+        f"def patterns : Groups := {group_term(rows, n)}",
+        f"theorem grouped : Groups.ofRows {n} matrix.rows = patterns := by",
+        "  apply (Groups.equal_iff _ _).mp",
+        "  decide +kernel", "",
+        f"theorem patternIds (ks : Signature) (width : ks.length = {n}) :",
+        "    Groups.lookup ks patterns = selected matrix.rows ks :=",
+        "  Groups.exact_ids verified grouped ks width", "",
+        "#print axioms ordered", "#print axioms transitions", "#print axioms totals",
+        "#print axioms patternIds", "end PanelCase", "",
     ])
     return "\n".join(parts).encode()
 
 
-def certify(path, variant, output):
+def certify(path, variant, output, *, patterns=None):
     if output.exists():
         raise ValueError("the proof folder must be new")
     raw = path.read_bytes()
@@ -120,8 +171,11 @@ def certify(path, variant, output):
         raise ValueError(f"no rows for variant {variant}")
     rows = sorted(data.to_pylist(), key=lambda r: r["sample_id"])
     names = rows[0]["models"]
-    if not names or len(set(names)) != len(names) or any(r["models"] != names for r in rows):
+    if (not isinstance(names, list) or not names or not all(isinstance(s, str) and s for s in names)
+            or len(set(names)) != len(names) or any(r["models"] != names for r in rows)):
         raise ValueError("ambiguous model order")
+    groups = by_events(rows)
+    pattern_hash = check_patterns(patterns, variant, names, groups) if patterns is not None else None
     proof = render(rows, len(names))
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -130,10 +184,12 @@ def certify(path, variant, output):
                "Proof.lean", work=work)
         invoke("leanchecker", "Proof", work=work, lean_threads=1)
         totals = counts(rows, len(names))
-        checked = replay("Proof", ROOTS, work, bind=lambda stream: bind(stream, rows, len(names), totals))
+        checked = replay("Proof", ROOTS, work,
+                         bind=lambda stream: bind(stream, rows, len(names), totals, groups))
     record = {
         "variant": variant, "models": names, "questions": len(rows), "counts": totals,
-        "exported_matrix_checked": True,
+        "exported_matrix_checked": True, "exported_pattern_ids_checked": True,
+        "distinct_patterns": len(groups), "patterns_sha256": pattern_hash,
         "roots": ROOTS, "declarations": checked, "proof_sha256": hashlib.sha256(proof).hexdigest(),
         "parquet_sha256": hashlib.sha256(raw).hexdigest(),
     }
@@ -147,10 +203,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, help="questions.parquet from arc_panel.py")
     parser.add_argument("--variant", required=True)
+    parser.add_argument("--patterns", type=Path, help="also verify all groups in this patterns.parquet")
     parser.add_argument("--output", type=Path, required=True, help="new private proof directory")
     args = parser.parse_args()
     try:
-        print(json.dumps(certify(args.path, args.variant, args.output), indent=2))
+        print(json.dumps(certify(args.path, args.variant, args.output, patterns=args.patterns), indent=2))
     except (OSError, ValueError, RuntimeError, TypeError, LookupError, pa.ArrowException) as exc:
         parser.exit(2, f"panel proof: {exc}\n")
 

@@ -36,14 +36,15 @@ def totals(rows):
     }
 
 
-def write(root):
+def write(root, cases=CASES):
+    mid = len(cases) // 2
     rng = random.Random(710)
     for (j, model), lane in itertools.product(enumerate(MODELS), ("recode", "raw", "stock")):
         rows = [{
-            "sample_id": i, "split": "ARC-Challenge" if i < 4 else "ARC-Easy",
-            "row": i % 4, "choices": 4, "gold": gold,
+            "sample_id": i, "split": "ARC-Challenge" if i < mid else "ARC-Easy",
+            "row": i if i < mid else i-mid, "choices": 4, "gold": gold,
             "prediction": int((after if lane == "raw" else before)[j]),
-        } for i, (gold, before, after) in enumerate(CASES)]
+        } for i, (gold, before, after) in enumerate(cases)]
         choices = b"".join(struct.pack("<i", r["prediction"]) for r in rows)
         rng.shuffle(rows)
         folder = root / model / lane
@@ -100,7 +101,7 @@ def call(root, *flags, status=0, subset=True):
     cmd = [sys.executable, ROOT / "scripts/arc_panel.py", root, "--models", *MODELS, "--batch-size", "3" if subset else "61"]
     if subset:
         cmd.append("--subset")
-    result = subprocess.run([*cmd, *flags], capture_output=True, text=True, timeout=90, check=False)
+    result = subprocess.run([*cmd, *flags], capture_output=True, text=True, timeout=240, check=False)
     if result.returncode != status:
         raise AssertionError((result.returncode, result.stderr[:500], result.stdout[:300]))
     if status == 2:
@@ -140,8 +141,39 @@ class ArcPanel(unittest.TestCase):
                 self.assertEqual(row["baseline"], list(map(int, CASES[row["sample_id"]][1])))
                 lane = 2 if row["variant"] == "raw" else 1
                 self.assertEqual(row["candidate"], list(map(int, CASES[row["sample_id"]][lane])))
-            self.assertEqual(sum(pq.read_table(root / "parallel/patterns.parquet")["questions"].to_pylist()), 16)
+            patterns = pq.read_table(root / "parallel/patterns.parquet").to_pylist()
+            self.assertEqual(sum(r["questions"] for r in patterns), 16)
+            for group in patterns:
+                ids = [r["sample_id"] for r in data[1].to_pylist()
+                       if r["events"] == group["events"] and r["variant"] == group["variant"]]
+                self.assertEqual(group["sample_ids"], ids)
+                self.assertEqual(group["first_id"], ids[0])
+                self.assertEqual(group["models"], MODELS)
             self.assertIn("expected both full test splits", call(root, status=2, subset=False))
+
+    def test_every_transition_pattern(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Correct answer 0. Every joint transition occurs exactly once.
+            votes = {"retained": (0, 0), "missed": (1, 1), "gain": (1, 0),
+                     "loss": (0, 1), "replacement": (1, 2)}
+            cases, expected = [], {}
+            for i, events in enumerate(itertools.product(votes, repeat=4)):
+                before, after = zip(*(votes[k] for k in events), strict=True)
+                cases.append((0, before, after))
+                expected[events] = [i]
+            write(root, cases)
+            dest = root / "result"
+            result = call(root, "--variants", "raw", "--verify-runs", "--certify", "--output", dest)
+            proof = result["variants"]["raw"]["certificate"]
+            self.assertEqual(proof["distinct_patterns"], 5**4)
+            self.assertEqual(proof["counts"], {
+                "stable": 2**4, "mixed": 5**4 - 2**4 - 3**4, "all_changed": 3**4,
+                "opposite": 5**4 - 2*4**4 + 3**4, "same_choice": 2, "new_choice": 3,
+                "split": 92, "converged": 28, "neither": 500,
+            })
+            groups = pq.read_table(dest / "patterns.parquet").to_pylist()
+            self.assertEqual({tuple(r["events"]): r["sample_ids"] for r in groups}, expected)
 
     def test_proof_and_counterexamples(self):
         with TemporaryDirectory() as tmp:
@@ -152,7 +184,10 @@ class ArcPanel(unittest.TestCase):
             cert = result["variants"]["raw"]["certificate"]
             self.assertEqual(cert["counts"]["opposite"], 2)
             self.assertTrue(cert["exported_matrix_checked"])
-            self.assertEqual(len(cert["roots"]), 5)
+            self.assertEqual(len(cert["roots"]), 7)
+            self.assertIn("PanelCase.patternIds", cert["roots"])
+            self.assertTrue(cert["exported_pattern_ids_checked"])
+            self.assertEqual(cert["patterns_sha256"], hashlib.sha256((dest / "patterns.parquet").read_bytes()).hexdigest())
             self.assertIn("PanelCase.transitions", cert["roots"])
             original = pq.read_table(dest / "questions.parquet").to_pylist()
 
@@ -165,6 +200,24 @@ class ArcPanel(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "exported decision differs"),
             ):
                 certify_panel.certify(dest / "questions.parquet", "raw", root / "other-inputs")
+
+            # Exchange IDs between groups. All event counts are unchanged.
+            groups = pq.read_table(dest / "patterns.parquet").to_pylist()
+            a, b = [g for g in groups if len(g["sample_ids"]) == 1][:2]
+            for field in ("sample_ids", "first_id"):
+                a[field], b[field] = b[field], a[field]
+            wrong = root / "wrong_groups.parquet"
+            pq.write_table(pa.Table.from_pylist(groups), wrong)
+            with self.assertRaisesRegex(ValueError, "wrong sample IDs"):
+                certify_panel.certify(dest / "questions.parquet", "raw", root / "swapped", patterns=wrong)
+            # Bypass the adapter check to test the concrete Lean theorem too.
+            wrong_ids = [dict(r) for r in original]
+            wrong_ids[0]["sample_id"], wrong_ids[4]["sample_id"] = 4, 0
+            with (
+                patch.object(certify_panel, "group_term", return_value=certify_panel.group_term(wrong_ids, 4)),
+                self.assertRaisesRegex(RuntimeError, "decide"),
+            ):
+                certify_panel.certify(dest / "questions.parquet", "raw", root / "bad-proof")
 
             def rejected(rows, name):
                 case = root / (name + ".parquet")
@@ -198,6 +251,14 @@ class ArcPanel(unittest.TestCase):
             for meta in result["record_files"].values():
                 self.assertIn("proofs_sha256", meta)
                 self.assertIn("source_report_sha256", meta)
+
+            # Replay the new physical files as ordinary direct captures in file order.
+            direct = call(root / "result/reconstructed", "--variants", "raw", "--workers", "1",
+                          "--output", root / "direct", subset=False)
+            self.assertEqual(direct["variants"], result["variants"])
+            matrices = [pq.read_table(root / source / "questions.parquet") for source in ("result", "direct")]
+            self.assertFalse(matrices[0].equals(matrices[1]))
+            self.assertEqual(*(certify_panel.render(x.to_pylist(), len(MODELS)) for x in matrices))
 
             report = root / (MODELS[0] + ".json")
             obj = json.loads(report.read_text())

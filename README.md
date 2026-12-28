@@ -42,6 +42,12 @@ split-local row alone would create 5,892 pairs. The [DuckDB and Arrow
 audit](docs/arc.md#replay-without-weights) checks every model and file
 position against Lean and can independently replay every aligned choice.
 
+[Add Helium](docs/arc.md#two-identical-vote-changes-with-opposite-effects)
+and exactly two questions switch between unanimous choices. On both,
+all three models move from A to B. One question loses three correct
+answers. The other gains three. Lean certifies the exact question IDs
+for every combination of changes across models.
+
 ```sh
 lake build
 .lake/build/bin/arrow-panel --rows examples/panel.json
