@@ -191,6 +191,63 @@ file position in the twelve input tables.
 | 3 | 61 | 42,208 | 660 | 1,992 |
 | 7 | 31 | 42,455 | 1,320 | 3,312 |
 
+### Reject new unanimous errors
+
+To guard an agreement-based review rule on a labeled evaluation set, name
+the candidate paths that must introduce no new shared mistakes.
+
+```sh
+.venv/bin/python scripts/arc_panel.py ../lean-quantization/examples/arc/evidence \
+  --records --models qwen q3 he ibm --reject-new-wrong-consensus raw \
+  --certify --output arc-run/guard
+# Expected exit 1. The complete proof is retained.
+```
+
+The rule fires exactly when every candidate model chooses the same wrong
+answer and at least one baseline choice differs from that answer. It
+catches both a newly unanimous error and a unanimous move to a different
+wrong answer. An old shared error carried over unchanged passes this
+particular check. Ground truth must be supplied.
+
+The report's `variants.raw.new_wrong_consensus` gives `questions = 23`
+and `first_id = 23`. All 23 in the four-model experiment arise from
+previous disagreement. With just the first three models, 92 arise from
+disagreement and one from a unanimous change on Challenge row 232. The
+four-model stock control has zero.
+
+For the exact IDs in any run, use this query.
+
+```sql
+SELECT sample_id, gold, baseline, candidate
+FROM 'arc-run/guard/questions.parquet'
+WHERE variant = 'raw' AND agreement IN ('new_choice', 'converged')
+  AND NOT list_contains(candidate, gold)
+ORDER BY sample_id
+```
+
+The audit compares that classification to a separate test of the
+choice vectors. [Consensus](../Arrow/Consensus.lean) proves the exact
+criterion from the decisions themselves. With `--certify`, four
+additional roots check all affected IDs in order, their count and two
+equivalent membership criteria for any ID. `riskAt` uses the actual
+choices. `riskByAgreement` uses the agreement categories and absence
+of the correct label, as in the query above. The export reader verifies
+the list and count in the same stream that Nanoda replays.
+[ConsensusOrder](../Arrow/ConsensusOrder.lean) proves that permuting
+the named models and independently delivering paired ID and prediction
+slices preserves this check on every successfully joined question.
+
+```sh
+.venv/bin/python scripts/certify_panel.py arc-run/guard/questions.parquet \
+  --variant raw --patterns arc-run/guard/patterns.parquet --consensus \
+  --output arc-run/guard/replay
+cmp arc-run/guard/proof-raw/Proof.lean arc-run/guard/replay/Proof.lean
+```
+
+Standalone certification exits 0 when the proof succeeds, including
+when it proves the existence of errors. The release check in
+`arc_panel.py` signals those errors with exit 1.
+
 ## Check actual Parquet exports
 
 Pass the output root of the ARC evaluator in Lean Quantization. Use a

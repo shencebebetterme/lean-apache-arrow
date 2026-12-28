@@ -158,6 +158,25 @@ Nanoda. Nine theorem roots are replayed. The proof starts with numeric
 slots. Mapping names to slots, joining the actual files and checking
 the reference file's origin remain external. Use a trusted capture.
 
+### Check a new delivery against the packed four-model run
+
+After the [four-model replay](arc.md#when-four-models-agree-on-a-wrong-answer),
+compare the original files with their packed projections in the opposite
+model order.
+
+```sh
+.venv/bin/python scripts/arc_panel.py "$RUN/data" --models ibm he q3 qwen \
+  --variants raw --workers 7 --batch-size 31 --verify-runs --certify \
+  --against arc-run/four/questions.parquet --output arc-run/compare-four
+```
+
+This changes model positions by `[3, 2, 1, 0]` and moves 28,293 of
+28,384 input rows in the simulated worker deliveries. The comparison
+found **zero differences** in 28,384 choices and returned 0. Nanoda
+replayed 2,525 declarations for the history proof. It checked the same
+number in the three-model negative control above. Both end-to-end
+commands ran with an 8 GiB virtual address space limit per process.
+
 The two rows use [AI2 ARC test data and the published
 measurement protocol](arc.md#evidence-and-scope). The derived data
 and deliberately swapped labels follow the source [CC BY-SA

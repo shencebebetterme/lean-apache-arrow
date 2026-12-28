@@ -147,11 +147,24 @@ def balanced(nodes, concat, compose):
     return nodes[0]
 
 
-def render(rows, n, *, history=False):
+def wrong_ids(rows):
+    """Detect a new shared mistake from the choices, independently of any transition flags."""
+    return sorted(r["sample_id"] for r in rows
+                  if len(set(r["candidate"])) == 1 and r["candidate"][0] != r["gold"]
+                  and r["baseline"] != r["candidate"])
+
+
+def wrong_summary(ids):
+    return {"questions": len(ids), "first_id": ids[0] if ids else None}
+
+
+def render(rows, n, *, history=False, consensus=False):
     # Limit each large event-index reduction to one block. The index of
     # the entire panel is then a balanced merge of its checked pieces.
     segmented = n > 4 or len(rows) * n > 16384
     dependency = "Arrow.PatternMerge" if segmented or history else "Arrow.Patterns"
+    if consensus:
+        dependency = "Arrow.Consensus"
     parts = [
         f"import {dependency}", "", "-- Private normalized choices. Model order is recorded separately.",
         "namespace PanelCase", "open Arrow.Panel.Replay", "",
@@ -224,6 +237,21 @@ def render(rows, n, *, history=False):
             "#print axioms differentChoices",
             "#print axioms changeAt", "",
         ])
+    if consensus:
+        risks = wrong_ids(rows)
+        ids = " :: ".join([*(natural(i) for i in risks), "[]"])
+        parts.extend([
+            f"def risks : List Nat := {ids}",
+            "theorem wrong : wrongIds matrix.rows = risks := by decide +kernel",
+            f"theorem riskCount : risks.length = {len(risks)} := by decide +kernel",
+            "theorem riskAt (id : Nat) : id ∈ risks ↔ ∃ q ∈ matrix.rows, q.NewWrong ∧ q.id = id := by",
+            "  rw [← wrong]", "  exact wrongIds_iff _ _",
+            "theorem riskByAgreement (id : Nat) : id ∈ risks ↔ ∃ q ∈ matrix.rows, q.id = id ∧",
+            "    (q.claim.agreement = .converged ∨ q.claim.agreement = .newChoice) ∧",
+            "    ∀ d ∈ q.decisions, d.candidate ≠ q.gold := by",
+            "  rw [← wrong]", "  exact verified.risks_iff _",
+            "#print axioms riskAt", "#print axioms riskByAgreement", "",
+        ])
     parts.extend([
         "#print axioms ordered", "#print axioms transitions", "#print axioms totals",
         "#print axioms patternIds", "end PanelCase", "",
@@ -231,7 +259,7 @@ def render(rows, n, *, history=False):
     return "\n".join(parts).encode()
 
 
-def certify(path, variant, output, *, patterns=None, differences=None):
+def certify(path, variant, output, *, patterns=None, differences=None, consensus=False):
     if output.exists():
         raise ValueError("the proof folder must be new")
     raw = path.read_bytes()
@@ -245,12 +273,15 @@ def certify(path, variant, output, *, patterns=None, differences=None):
         raise ValueError("ambiguous model order")
     groups = by_events(rows)
     pattern_hash = check_patterns(patterns, variant, names, groups) if patterns is not None else None
+    extra, roots, risks = {}, list(ROOTS), None
     if differences is not None:
-        history = check_differences(differences, variant, names, rows)
-        roots = [*ROOTS, "PanelCase.changeAt", "PanelCase.differentChoices"]
-        proof = render(rows, len(names), history=True)
-    else:
-        history, roots, proof = {}, ROOTS, render(rows, len(names))
+        extra.update(check_differences(differences, variant, names, rows))
+        roots.extend(["PanelCase.changeAt", "PanelCase.differentChoices"])
+    if consensus:
+        risks = wrong_ids(rows)
+        extra["new_wrong_consensus"] = wrong_summary(risks)
+        roots.extend(["PanelCase.wrong", "PanelCase.riskCount", "PanelCase.riskAt", "PanelCase.riskByAgreement"])
+    proof = render(rows, len(names), history=differences is not None, consensus=consensus)
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "Proof.lean").write_bytes(proof)
@@ -259,12 +290,12 @@ def certify(path, variant, output, *, patterns=None, differences=None):
         invoke("leanchecker", "Proof", work=work, lean_threads=1)
         totals = counts(rows, len(names))
         checked = replay("Proof", roots, work, bind=lambda stream: bind(
-            stream, rows, len(names), totals, groups, history.get("different_choices")))
+            stream, rows, len(names), totals, groups, extra.get("different_choices"), risks))
     record = {
         "variant": variant, "models": names, "questions": len(rows), "counts": totals,
         "exported_matrix_checked": True, "exported_pattern_ids_checked": True,
         "distinct_patterns": len(groups), "patterns_sha256": pattern_hash,
-        **history, "roots": roots, "declarations": checked, "proof_sha256": hashlib.sha256(proof).hexdigest(),
+        **extra, "roots": roots, "declarations": checked, "proof_sha256": hashlib.sha256(proof).hexdigest(),
         "parquet_sha256": hashlib.sha256(raw).hexdigest(),
     }
     output.mkdir(mode=0o700)
@@ -279,10 +310,12 @@ def main():
     parser.add_argument("--variant", required=True)
     parser.add_argument("--patterns", type=Path, help="also verify all groups in this patterns.parquet")
     parser.add_argument("--differences", type=Path, help="check differences.parquet against a history matrix")
+    parser.add_argument("--consensus", action="store_true", help="also certify every new unanimous error")
     parser.add_argument("--output", type=Path, required=True, help="new private proof directory")
     args = parser.parse_args()
     try:
-        result = certify(args.path, args.variant, args.output, patterns=args.patterns, differences=args.differences)
+        result = certify(args.path, args.variant, args.output, patterns=args.patterns,
+                         differences=args.differences, consensus=args.consensus)
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, RuntimeError, TypeError, LookupError, pa.ArrowException) as exc:
         parser.exit(2, f"panel proof: {exc}\n")

@@ -40,7 +40,7 @@ lake env lean -DwarningAsError=true examples/ArcAgreement.lean
 [加入第四个模型 Granite](docs/arc.md#when-four-models-agree-on-a-wrong-answer) 后，Granite 的 3,548 个选项全都不变。四模型共 82 题从有分歧变为一致，其中 **23 题一致选错**。例如 Challenge 第 23 行，正确选项是 C，四个模型从 `C,D,A,A` 变为 `A,A,A,A`。原始 Parquet 与紧凑记录在共同的比较上生成了逐字节相同的 Lean 证明。
 
 [另一个负对照](docs/arc-drift.md)将 Qwen2.5 在相邻两题 1857 和 1858 上答错的 C、D 人为对调。准确率、选项频数、每个模型的对错、所有变化组合中的完整 ID 列表都保持不变。`--against PRIOR/questions.parquet` 通过模型名和题目 ID 比对两轮原始选项，仍找到了两处变化。模型列和分片可独立重排。
-加上 `--certify` 还会为两轮共 21,288 个选项位置生成独立的回放证明，核对每一个发生变化的位置及其前后选项，证明恰有两处变化。
+加上 `--certify` 还会在两轮之间逐一核对 21,288 个选项位置，生成独立的回放证明，证明恰有两处变化。
 
 将两个仓库放在同一目录，按下列命令[重放实测证据](docs/arc.md#replay-without-weights)，无需权重。
 
@@ -52,6 +52,15 @@ python3 -m venv .venv
 ```
 
 脚本并发读取 Parquet，按不同顺序重组批次，逐题检查 PyArrow.take、DuckDB 与 Lean 找到的原始行号、选项和变化。在 `--output` 指定的私有目录中，`questions.parquet` 保留逐题明细，`patterns.parquet` 保存每种模型间变化组合的完整样本 ID 列表、计数和首个 ID。具体证明覆盖排序后的样本 ID、选项、变化类型、计数和所有组合的精确成员，独立从 Lean 导出项读回核对后交给 Nanoda。文件解析、模型运行及真实内存地址由外部程序处理。
+
+若产品允许多个模型一致时跳过人工复核，可[专门检查新增的一致错误](docs/arc.md#reject-new-unanimous-errors)。下例应返回 1，保留完整证据。新路径上四个模型都选择同一错误选项，且至少一个模型刚刚改选，才会触发。原本一致选错且完全不变的题目不会触发。四模型的 `raw` 触发 23 题，首个 ID 为 23。实测 `stock` 路径触发 0 题。
+
+```sh
+.venv/bin/python scripts/arc_panel.py ../lean-quantization/examples/arc/evidence \
+  --records --models qwen q3 he ibm --reject-new-wrong-consensus raw \
+  --certify --output arc-run/guard
+# 预期退出码 1。证明覆盖新增一致错误的完整 ID 列表和计数。
+```
 
 ### 批内同伴改变，没换位置的样本也可能改判
 

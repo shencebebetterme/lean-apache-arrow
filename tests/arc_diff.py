@@ -202,9 +202,16 @@ class ArcPanel(unittest.TestCase):
                 expected[events] = [i]
             write(root, cases)
             dest = root / "result"
-            result = call(root, "--variants", "raw", "--verify-runs", "--certify", "--output", dest)
+            result = call(root, "--variants", "raw", "--verify-runs", "--certify",
+                          "--reject-new-wrong-consensus", "raw", "--output", dest, status=1)
             proof = result["variants"]["raw"]["certificate"]
             self.assertEqual(proof["distinct_patterns"], 5**4)
+            # Any mixture of missed and loss containing at least one loss
+            # converges to 1 or moves from 0 to 1. Four replacements move to 2.
+            self.assertEqual(proof["new_wrong_consensus"], {"questions": 2**4, "first_id": 158})
+            self.assertIn("PanelCase.riskAt", proof["roots"])
+            self.assertIn("PanelCase.riskCount", proof["roots"])
+            self.assertIn("PanelCase.riskByAgreement", proof["roots"])
             self.assertEqual(proof["counts"], {
                 "stable": 2**4, "mixed": 5**4 - 2**4 - 3**4, "all_changed": 3**4,
                 "opposite": 5**4 - 2*4**4 + 3**4, "same_choice": 2, "new_choice": 3,
@@ -212,6 +219,34 @@ class ArcPanel(unittest.TestCase):
             })
             groups = pq.read_table(dest / "patterns.parquet").to_pylist()
             self.assertEqual({tuple(r["events"]): r["sample_ids"] for r in groups}, expected)
+
+    def test_consensus(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = [
+                (0, "1111", "1111"),  # same wrong answer
+                (0, "0011", "0000"),  # correct convergence
+                (0, "1212", "1122"),  # changed but still divided
+                (0, "1111", "2222"),  # different wrong answer
+                (0, "0111", "1111"),  # wrong convergence
+                (0, "0000", "3333"),  # all newly wrong
+            ]
+            write(root, cases)
+            dest = root / "evidence"
+            report = call(root, "--reject-new-wrong-consensus", "raw", "stock", "--output", dest, status=1)
+            self.assertEqual(report["variants"]["raw"]["new_wrong_consensus"], {"questions": 3, "first_id": 3})
+            self.assertEqual(report["variants"]["stock"]["new_wrong_consensus"], {"questions": 0, "first_id": None})
+            call(root, "--reject-new-wrong-consensus", "stock")
+            self.assertIn("must name paths", call(root, "--reject-new-wrong-consensus", "absent", status=2))
+            matrix = dest / "questions.parquet"
+            proof = certify_panel.certify(matrix, "stock", root / "empty", consensus=True)
+            self.assertEqual(proof["new_wrong_consensus"]["questions"], 0)
+            # Keep the number of failures, replace a new one with an old one.
+            with (
+                patch.object(certify_panel, "wrong_ids", return_value=[0, 4, 5]),
+                self.assertRaisesRegex(RuntimeError, "decide"),
+            ):
+                certify_panel.certify(matrix, "raw", root / "forged", consensus=True)
 
     def test_proof_and_counterexamples(self):
         with TemporaryDirectory() as tmp:

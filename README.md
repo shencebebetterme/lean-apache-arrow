@@ -64,7 +64,8 @@ as a fourth model and it keeps all 3,548 of its choices. Yet 82
 questions change from disagreement to unanimity. On **23** of those
 the four models converge on the same wrong answer. The packed evidence
 and twelve original Parquet exports give the same Lean proof for the
-comparison they share.
+comparison they share. An [optional release check](docs/arc.md#reject-new-unanimous-errors)
+rejects the new shared errors and certifies their exact IDs.
 
 A [two-row swap](docs/arc-drift.md) preserves every question ID in every
 transition group. `--against PRIOR/questions.parquet` still finds the two

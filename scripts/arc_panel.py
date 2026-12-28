@@ -21,11 +21,23 @@ import pyarrow.parquet as pq
 
 if __package__:
     from .arc_records import SPLITS, reconstruct
-    from .certify_panel import by_events, certify, check_patterns
+    from .certify_panel import (
+        by_events,
+        certify,
+        check_patterns,
+        wrong_ids,
+        wrong_summary,
+    )
     from .panel import Decisions, Track, check_panel
 else:
     from arc_records import SPLITS, reconstruct
-    from certify_panel import by_events, certify, check_patterns
+    from certify_panel import (
+        by_events,
+        certify,
+        check_patterns,
+        wrong_ids,
+        wrong_summary,
+    )
     from panel import Decisions, Track, check_panel
 
 FIELDS = ["sample_id", "split", "row", "choices", "gold", "prediction"]
@@ -284,11 +296,13 @@ def against(path: Path, observed: pa.Table, models: list[str], variants: list[st
 
 
 def run(root, models, baseline, variants, out, *, jobs=4, workers=3, chunk=61, subset=False, proofs=False,
-        verify_runs=False, records=False, reference=None):
+        verify_runs=False, records=False, reference=None, consensus=()):
     lanes = [baseline, *variants]
     if (not models or not variants or len(set(models)) != len(models) or len(set(lanes)) != len(lanes)
             or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) for name in [*models, *lanes])):
         raise ValueError("expected distinct model names and distinct path names")
+    if not set(consensus).issubset(variants):
+        raise ValueError("--reject-new-wrong-consensus must name paths in --variants")
     if not (1 <= jobs <= 32 and 1 <= workers <= 256 and 1 <= chunk <= 2**31 - 1):
         raise ValueError("jobs, workers and batch size must be positive and within range")
     metadata, summaries = {}, {}
@@ -322,6 +336,13 @@ def run(root, models, baseline, variants, out, *, jobs=4, workers=3, chunk=61, s
         questions = []
         for k, variant in enumerate(variants, start=1):
             report, rows = compare(gold, deliveries, models, k, variant, joined[(k-1)*n:k*n], out)
+            if variant in consensus:
+                # Compare the joined outcomes with a separate test on the choices.
+                ids = sorted(r["sample_id"] for r in rows
+                             if r["agreement"] in ("converged", "new_choice") and r["gold"] not in r["candidate"])
+                if ids != wrong_ids(rows):
+                    raise ValueError("the agreement classification misses a new unanimous error")
+                report["new_wrong_consensus"] = wrong_summary(ids)
             result["variants"][variant] = report
             questions.extend(rows)
         bind_runs(result, inputs, lanes, questions, verify_runs, summaries)
@@ -343,8 +364,10 @@ def run(root, models, baseline, variants, out, *, jobs=4, workers=3, chunk=61, s
     patterns = out / "patterns.parquet"
     for k, (name, variant) in enumerate(result["variants"].items()):
         if proofs:
-            proof = certify(out / "questions.parquet", name, out / f"proof-{name}", patterns=patterns)
+            proof = certify(out / "questions.parquet", name, out / f"proof-{name}", patterns=patterns,
+                            consensus=name in consensus)
             if (proof["questions"] != n or proof["models"] != models
+                    or proof.get("new_wrong_consensus") != variant.get("new_wrong_consensus")
                     or proof["distinct_patterns"] != variant["distinct_patterns"] or
                     any(variant.get(key, variant["agreement"].get(key)) != count
                         for key, count in proof["counts"].items())):
@@ -374,6 +397,8 @@ def main():
     parser.add_argument("--records", action="store_true", help="build Parquet projections from MODEL.bin records")
     parser.add_argument("--against", type=Path, help="exit 1 for drift from a previous questions.parquet by model and ID")
     parser.add_argument("--require-stable", nargs="+", default=[], help="exit 1 for any changed choice on these paths")
+    parser.add_argument("--reject-new-wrong-consensus", nargs="+", default=[], metavar="VARIANT",
+                        help="exit 1 for new unanimous errors on these paths")
     parser.add_argument("--jobs", type=int, default=4, help="parallel file readers (1 to 32)")
     parser.add_argument("--workers", type=int, default=3, help="simulate independent delivery queues (1 to 256)")
     parser.add_argument("--batch-size", type=int, default=61, help="maximum rows per Arrow view")
@@ -392,7 +417,8 @@ def main():
     def evaluate(out):
         return run(args.root, args.models, args.baseline, args.variants, out,
                    jobs=args.jobs, workers=args.workers, chunk=args.batch_size, subset=args.subset, proofs=args.certify,
-                   verify_runs=args.verify_runs, records=args.records, reference=args.against)
+                   verify_runs=args.verify_runs, records=args.records, reference=args.against,
+                   consensus=args.reject_new_wrong_consensus)
 
     try:
         if args.output:
@@ -406,7 +432,9 @@ def main():
     print(json.dumps(result, indent=2))
     unstable = any(result["variants"][name]["stable"] != result["questions"] for name in args.require_stable)
     drift = args.against is not None and any(r["different_choices"] for r in result["against"]["variants"].values())
-    return int(unstable or drift)
+    consensus_error = any(result["variants"][name]["new_wrong_consensus"]["questions"]
+                          for name in args.reject_new_wrong_consensus)
+    return int(unstable or drift or consensus_error)
 
 
 if __name__ == "__main__":

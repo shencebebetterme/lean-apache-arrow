@@ -43,7 +43,7 @@ jobs:
         run: |
           python3 tests/batches_sql.py
           python3 scripts/distilbert_batches.py --certify-scores
-      - name: Audit independently shuffled model decisions and reject false transition claims
+      - name: Check historical decisions, all four-model transitions and new unanimous errors
         run: python3 tests/arc_diff.py
       - name: Replay exported theorem proofs with Nanoda
         run: python3 scripts/replay.py

@@ -156,6 +156,13 @@ import Lean
 #print axioms Arrow.Panel.Replay.Groups.combine
 #print axioms Arrow.Panel.Replay.Groups.exact_changes
 #print axioms Arrow.Panel.Replay.Groups.changeCount_concat
+#print axioms Arrow.Panel.Replay.Question.newWrong_iff
+#print axioms Arrow.Panel.Replay.wrongIds_iff
+#print axioms Arrow.Panel.changed_unanimous_iff
+#print axioms Arrow.Panel.Replay.Question.Valid.newWrong_iff
+#print axioms Arrow.Panel.Replay.Verified.risks_iff
+#print axioms Arrow.Panel.Replay.Question.Valid.wrongAgreement_iff
+#print axioms Arrow.Panel.wrongAgreement_delivery
 #print axioms Arrow.Panel.outcome_mixed
 #print axioms Arrow.Panel.same_choice_stable
 #print axioms Arrow.Panel.Replay.Question.partition

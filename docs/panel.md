@@ -132,6 +132,11 @@ buffers, including hidden or out-of-window data.
   choices and reported outcomes. [Patterns](../Arrow/Patterns.lean) proves
   the exact list of question IDs for every combination of transitions,
   including an empty result for every absent combination.
+* [Consensus](../Arrow/Consensus.lean) proves that a newly unanimous
+  error can be found either from the choices or by filtering the
+  agreement categories. [ConsensusOrder](../Arrow/ConsensusOrder.lean)
+  proves that this [release check](arc.md#reject-new-unanimous-errors)
+  is independent of the named model order and worker batch order.
 
 The universal proofs start at validated Arrow views. They apply to any
 finite number of models and inputs. They do not establish that a model

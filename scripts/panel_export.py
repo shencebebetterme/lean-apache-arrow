@@ -129,7 +129,7 @@ class Terms:
             yield from self.patterns(child, width, (*path, event))
 
 
-def bind(stream, rows, models, counts, groups, different_choices=None):
+def bind(stream, rows, models, counts, groups, different_choices=None, risks=None):
     terms = Terms(stream)
     *params, matrix = terms.call(terms.types["PanelCase", "verified"], BASE + "Verified", 5)
     if tuple(map(terms.natural, params)) != (models, 0, rows[-1]["sample_id"] + 1, len(rows)):
@@ -168,3 +168,21 @@ def bind(stream, rows, models, counts, groups, different_choices=None):
         terms.call(source, "PanelCase.matrix")
         if terms.natural(rhs) != different_choices:
             raise ValueError("exported historical difference count disagrees with Parquet")
+    if risks is not None:
+        ty, lhs, rhs = terms.call(terms.types["PanelCase", "wrong"], "Eq", 3)
+        item, = terms.call(ty, "List", 1)
+        terms.call(item, "Nat")
+        collection, = terms.call(lhs, BASE + "wrongIds", 1)
+        source, = terms.call(collection, BASE + "Block.rows", 1)
+        terms.call(source, "PanelCase.matrix")
+        terms.call(rhs, "PanelCase.risks")
+        ids = terms.sequence(terms.values["PanelCase", "risks"], "Nat")
+        if list(map(terms.natural, ids)) != risks:
+            raise ValueError("exported unanimous errors differ from the individual choices")
+        ty, lhs, rhs = terms.call(terms.types["PanelCase", "riskCount"], "Eq", 3)
+        terms.call(ty, "Nat")
+        item, collection = terms.call(lhs, "List.length", 2)
+        terms.call(item, "Nat")
+        terms.call(collection, "PanelCase.risks")
+        if terms.natural(rhs) != len(risks):
+            raise ValueError("exported count of unanimous errors differs from Parquet")
