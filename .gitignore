@@ -7,3 +7,4 @@ __pycache__/
 /correct.parquet
 /wrong-mask.parquet
 /wine-run/
+/shuffled-run/

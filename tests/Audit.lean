@@ -44,6 +44,7 @@ import Lean
 #print axioms Arrow.KernelSort.sort_eq
 #print axioms Arrow.KernelSort.adaptive_eq
 #print axioms Arrow.Replay.cells_physical
+#print axioms Arrow.Replay.equalLocations_iff
 #print axioms Arrow.Keyed.diagnose_iff
 #print axioms Arrow.Keyed.Table.align_iff
 #print axioms Arrow.Keyed.Table.align_sound

@@ -172,3 +172,33 @@ adapter uses Parquet batches of 128 rows during certification and 65,536
 otherwise. Override with `--batch-size`. IPC and in-memory arrays retain
 their original chunks. Large concrete proofs can exhaust memory. Use
 the native comparison on large files and replay bounded cases as needed.
+
+## Replay shuffled source and candidate orders
+
+When the expected IDs are themselves out of order, the join needs two ID
+sorts and a final sort back to source order. The emitter checks each ID
+sort in a separate theorem before evaluating the final join. The sorted
+records retain their ID, value and original position. A forged position
+invalidates its local proof. This keeps the physical read and sort work
+in separate kernel evaluations. A single global comparison still enforces
+the ID contract across all partitions.
+
+```sh
+.venv/bin/python tests/keyed_replay.py --rows 3080 --output shuffled-run
+python3 scripts/certify.py --by-id shuffled-run/evidence/snapshot.json --output shuffled-run/replay
+```
+
+The [regression](../tests/keyed_replay.py) generates two files of signed
+int64 IDs in independent orders with an identical int32 prediction vector.
+On Python 3.13 the fixed seed moves 3,078 IDs and changes 3,035 ID/value
+pairs. The first command succeeds when the proof recovers the complete
+expected result. Replaying the verified mismatch returns exit 1. CI uses
+129 rows to exercise both physical chunk and sort-proof boundaries. Concrete
+replay is substantially more expensive than a native audit. Resource usage
+depends on payload size, ordering, source chunking and the number of changes.
+
+For a resource check on Linux, run the standalone certificate command in a
+subshell with `ulimit -v 8388608` and `LEAN_NUM_THREADS=4`. A local run on
+this 3,080-row case completed with a peak single-process RSS of 4,885,944
+KiB measured by GNU time. The limit is on virtual address space per process.
+The measurement is specific to that run and does not bound other cases.

@@ -171,6 +171,11 @@ class Keyed(unittest.TestCase):
                     # Falsify a local ID decoding even though the raw bytes stay unchanged.
                     local = prefix.split("def sourceIds :")[0] + "end ArrowKeyedCase\n"
                     elaborate(local.replace(".integer (1003)", ".integer (1005)", 1), success=False)
+                    # Keep a sorted key and its value but forge its original row.
+                    order = prefix.split("def candidateRows0")[0] + "end ArrowKeyedCase\n"
+                    entry = "((1003, .integer (0)), 0)"
+                    self.assertIn(entry, order)
+                    elaborate(order.replace(entry, "((1003, .integer (0)), 3)"), success=False)
                     for forged in ("⟨4, [0, 2]⟩", "⟨3, [0, 1, 2]⟩"):
                         elaborate(prefix.replace("⟨4, [0, 1, 2]⟩", forged), success=False)
 

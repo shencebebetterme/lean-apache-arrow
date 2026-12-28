@@ -21,7 +21,7 @@ CONFIG = {
 }
 
 
-def invoke(*args, stdin=None, stdout=subprocess.PIPE, work=None):
+def invoke(*args, stdin=None, stdout=subprocess.PIPE, work=None, lean_threads=None):
     env = None
     if work is None:
         cmd = ["lake", "env", *args]
@@ -31,6 +31,8 @@ def invoke(*args, stdin=None, stdout=subprocess.PIPE, work=None):
         cmd = ["elan", "run", toolchain, *args]
         path = os.pathsep.join(map(str, (work, ROOT / ".lake/build/lib/lean")))
         env = dict(os.environ, LEAN_PATH=path)
+    if lean_threads is not None:
+        env = dict(env or os.environ, LEAN_NUM_THREADS=str(lean_threads))
     result = subprocess.run(cmd, cwd=work or ROOT, stdin=stdin, stdout=stdout,
                             stderr=subprocess.PIPE, env=env, check=False)
     # In Lean 4.35 a misspelled export root can print a panic but exit zero.

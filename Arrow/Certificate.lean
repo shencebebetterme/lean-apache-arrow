@@ -111,9 +111,41 @@ private def blocks (name : String) (cs : Chunked) : String :=
   let refs := String.intercalate ", " (parts.map Prod.snd)
   defs ++ s!"\n\ndef {name} : Chunked := Replay.physical [{refs}]"
 
+private def inOrder : List Int → Bool
+  | [] | [_] => true
+  | i :: j :: rest => decide (i ≤ j) && inOrder (j :: rest)
+
+/-- A reordered source requires both sorting by ID and sorting back by
+    source position. Check each numeric sort in its own kernel declaration
+    before reducing the final join and comparison. -/
+private def checkpoint (name : String) (table : Keyed.Table) (rows : Keyed.Rows) : String :=
+  let ordered := rows.sorted.toArray
+  let groups := (List.range ((ordered.size + 127) / 128)).map fun i =>
+    let group := s!"{name}Rows{i}"
+    let records := (ordered.extract (i*128) ((i+1)*128)).toList.map fun r =>
+      s!"(({r.1.1}, {cell r.1.2}), {r.2})"
+    let items := String.intercalate ", " records
+    (s!"def {group} : List Located := [{items}]", group)
+  let declarations := String.intercalate "\n" (groups.map Prod.fst)
+  let names := String.intercalate ", " (groups.map Prod.snd)
+  let reference := fun (part : String) (c : Chunked) =>
+    let refs := (List.range c.parts.length).map fun i => s!"{name}{part}{i}"
+    "Replay.logical [" ++ String.intercalate ", " refs ++ "]"
+  let ids := reference "Ids" table.ids
+  let values := reference "Values" table.values
+  String.intercalate "\n" [
+    declarations,
+    s!"def {name}Sorted : List Located := [{names}].flatten",
+    s!"theorem {name}Order : Replay.sortKeys ⟨{ids}, {values}⟩ = {name}Sorted :=",
+    "  (Replay.equalLocations_iff _ _).mp (by decide +kernel)", ""]
+
 /-- A keyed proof includes all four physical columns, integer ID validity,
     a one-to-one gather and a characterization of every lost ID/value pair. -/
 def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict) : Bool × String :=
+  let rows := source.decode
+  let (extra, prepare) := if inOrder rows.keys then ("", "") else
+    (checkpoint "source" source rows ++ checkpoint "candidate" candidate candidate.decode,
+      "  rw [Replay.assess, sourceOrder, candidateOrder]\n")
   let decision := if v.changed.isEmpty then
       "theorem decision : source.logical.entries.Perm candidate.logical.entries :=\n" ++
       "  result.decision.mp (by rfl)"
@@ -136,11 +168,11 @@ def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict) : Bool × S
     s!"    source.values.length = {source.values.length} ∧",
     s!"    candidate.ids.length = {candidate.ids.length} ∧",
     s!"    candidate.values.length = {candidate.values.length} := by decide +kernel", "",
-    "theorem checked : source.check candidate = some verdict := by",
+    extra ++ "theorem checked : source.check candidate = some verdict := by",
     "  rw [← Replay.keyed_eq]",
     "  unfold Replay.keyed source candidate sourceIds sourceValues candidateIds candidateValues",
     "  simp only [Replay.cells_physical]",
-    "  decide +kernel", "",
+    prepare ++ "  decide +kernel", "",
     "theorem result : Certified source.logical candidate.logical verdict :=",
     "  Table.certified checked", "",
     "theorem keys : Compatible source.logical candidate.logical := result.compatible", "",

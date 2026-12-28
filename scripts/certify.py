@@ -49,7 +49,7 @@ def certify(data, *, by_id=False):
         out = invoke("lean", *limits, "-DwarningAsError=true", "-o", "Proof.olean", "Proof.lean", work=work)
         if b"sorryAx" in out:
             raise ValueError("unresolved proof obligation")
-        invoke("leanchecker", "Proof", work=work)
+        invoke("leanchecker", "Proof", work=work, lean_threads=1 if by_id else None)
         count = replay("Proof", roots, work)
     return proof, {
         "matches": result["ok"], "diff": result["diff"],

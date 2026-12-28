@@ -112,7 +112,26 @@ theorem indices_eq (source : Chunked) (steps : Plan) (candidate : Chunked) :
     indices source steps candidate = source.changedRows steps candidate := by
   simp only [indices, cells_eq, Chunked.changedRows, Chunked.diffSlice]
 
-private def sortKeys (r : Keyed.Rows) :=
+/-- Compare key, payload and original position together. -/
+def equalLocations : List Keyed.Located → List Keyed.Located → Bool
+  | [], [] => true
+  | x :: xs, y :: ys =>
+    decide (x.1.1 = y.1.1) && x.1.2.equal y.1.2 && decide (x.2 = y.2) && equalLocations xs ys
+  | _, _ => false
+
+theorem equalLocations_iff (xs ys : List Keyed.Located) :
+    equalLocations xs ys = true ↔ xs = ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp [equalLocations]
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [equalLocations]
+    | cons y ys =>
+      rcases x with ⟨⟨kx, vx⟩, i⟩
+      rcases y with ⟨⟨ky, vy⟩, j⟩
+      simp [equalLocations, Cell.equal_iff, ih, and_assoc]
+
+def sortKeys (r : Keyed.Rows) :=
   KernelSort.adaptive r.entries.zipIdx (fun a b => decide (Keyed.key a ≤ Keyed.key b))
     (by simp only [decide_eq_true_eq]; exact fun _ _ _ => Int.le_trans)
 
