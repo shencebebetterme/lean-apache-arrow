@@ -86,4 +86,55 @@ theorem Exact.opposite_disagrees {g : Keyed.Table} {ts : List Track} {m : Matrix
   exact ⟨fun agree => wrong ((agree v hv w hw).trans (thenCorrect.trans same.symm)),
     fun agree => nowWrong ((agree w hw v hv).trans (now.trans same))⟩
 
+inductive Agreement where
+  | sameChoice | newChoice | split | converged | neither
+  deriving DecidableEq, Repr
+
+structure Outcome where
+  changed : Nat
+  mixed : Bool
+  opposite : Bool
+  before : Bool
+  after : Bool
+  agreement : Agreement
+  deriving DecidableEq, Repr
+
+def outcome (row : List Vote) : Outcome :=
+  let changed := row.countP (fun v => v.event.changed)
+  let before := unanimous Vote.baseline row
+  let after := unanimous Vote.candidate row
+  let mode := if before then
+      if after then (if changed = 0 then Agreement.sameChoice else .newChoice) else .split
+    else if after then .converged else .neither
+  ⟨changed, mixed row, opposite row, before, after, mode⟩
+
+theorem outcome_stable (row : List Vote) :
+    (outcome row).changed = 0 ↔ ∀ v ∈ row, v.baseline = v.candidate := by
+  simp [outcome, List.countP_eq_zero, changed_iff]
+
+theorem outcome_all (row : List Vote) :
+    (outcome row).changed = row.length ↔ ∀ v ∈ row, v.baseline ≠ v.candidate := by
+  simp [outcome, List.countP_eq_length, changed_iff]
+
+theorem new_choice_iff (row : List Vote) :
+    (outcome row).agreement = .newChoice ↔
+    unanimous Vote.baseline row ∧ unanimous Vote.candidate row ∧
+      ∃ v ∈ row, v.baseline ≠ v.candidate := by
+  have flip : row.countP (fun v => v.event.changed) ≠ 0 ↔
+      ∃ v ∈ row, v.baseline ≠ v.candidate := by
+    rw [← Nat.pos_iff_ne_zero, List.countP_pos_iff]
+    simp only [changed_iff]
+  rw [← flip]
+  cases a : unanimous Vote.baseline row <;> cases b : unanimous Vote.candidate row <;>
+    simp [outcome, a, b]
+
+/-- A unanimous move to another single answer forces every model to switch. -/
+theorem new_choice_all {row : List Vote} (moved : (outcome row).agreement = .newChoice) :
+    (outcome row).changed = row.length := by
+  obtain ⟨pre, post, v, member, diff⟩ := (new_choice_iff row).mp moved
+  apply (outcome_all row).mpr
+  intro w hw same
+  exact diff (((unanimous_iff _ _).mp pre v member w hw).trans
+    (same.trans ((unanimous_iff _ _).mp post w hw v member)))
+
 end Arrow.Panel

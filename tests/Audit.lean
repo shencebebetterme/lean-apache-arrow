@@ -120,6 +120,23 @@ import Lean
 #print axioms Arrow.Panel.opposite_iff
 #print axioms Arrow.Panel.unanimous_iff
 #print axioms Arrow.Panel.Exact.opposite_disagrees
+#print axioms Arrow.Panel.outcome_stable
+#print axioms Arrow.Panel.outcome_all
+#print axioms Arrow.Panel.new_choice_iff
+#print axioms Arrow.Panel.new_choice_all
+#print axioms Arrow.Delivery.rectangular_view
+#print axioms Arrow.Delivery.entries_view
+#print axioms Arrow.Delivery.storage
+#print axioms Arrow.Delivery.rectangular_pieces
+#print axioms Arrow.Delivery.coverage
+#print axioms Arrow.Delivery.entries_stack
+#print axioms Arrow.Delivery.Delivered.pairs
+#print axioms Arrow.Delivery.invariant
+#print axioms Arrow.Panel.Replay.Question.check_iff
+#print axioms Arrow.Panel.Replay.aggregate_append
+#print axioms Arrow.Panel.Replay.next_ordered
+#print axioms Arrow.Panel.Replay.checked
+#print axioms Arrow.Panel.Replay.Verified.concat
 
 open Lean in
 run_cmd do

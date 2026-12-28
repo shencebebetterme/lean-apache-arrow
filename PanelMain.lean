@@ -22,36 +22,42 @@ private def name : Event → String
   | .loss => "loss"
   | .replacement => "replacement"
 
-private def changed (row : List Vote) : Nat :=
-  row.countP (fun v => v.event.changed)
+private def agreement : Agreement → String
+  | .sameChoice => "same_choice"
+  | .newChoice => "new_choice"
+  | .split => "split"
+  | .converged => "converged"
+  | .neither => "neither"
 
 private def line (row : List Vote) : Json :=
   match row with
   | [] => .null
   | v :: _ =>
-  Json.mkObj [
-    ("id", toJson v.id), ("gold", label v.gold),
-    ("baseline", toJson (row.map fun x => label x.baseline)),
-    ("candidate", toJson (row.map fun x => label x.candidate)),
-    ("baseline_rows", toJson (row.map Vote.baselineRow)),
-    ("candidate_rows", toJson (row.map Vote.candidateRow)),
-    ("events", toJson (row.map fun x => name x.event)),
-    ("changed", changed row), ("mixed", mixed row), ("opposite", opposite row),
-    ("baseline_unanimous", unanimous Vote.baseline row),
-    ("candidate_unanimous", unanimous Vote.candidate row)]
+    let o := outcome row
+    Json.mkObj [
+      ("id", toJson v.id), ("gold", label v.gold),
+      ("baseline", toJson (row.map fun x => label x.baseline)),
+      ("candidate", toJson (row.map fun x => label x.candidate)),
+      ("baseline_rows", toJson (row.map Vote.baselineRow)),
+      ("candidate_rows", toJson (row.map Vote.candidateRow)),
+      ("events", toJson (row.map fun x => name x.event)),
+      ("changed", o.changed), ("mixed", o.mixed), ("opposite", o.opposite),
+      ("baseline_unanimous", o.before), ("candidate_unanimous", o.after),
+      ("agreement", agreement o.agreement)]
 
 private def run (text : String) (rows : Bool) : Except Json Json := do
   let (gold, tracks) ← Arrow.Snapshot.readPanel text
   let some matrix := Arrow.Panel.join gold tracks
     | throw (Json.mkObj [("code", "alignment"), ("message",
         "each table must use unique non-null integer IDs and the same key set as gold")])
+  let outcomes := matrix.map outcome
   let result : List (String × Json) := [
     ("ok", true), ("questions", matrix.length), ("models", tracks.length),
-    ("stable", matrix.countP fun r => changed r == 0),
-    ("mixed", matrix.countP mixed), ("opposite", matrix.countP opposite),
-    ("all_changed", matrix.countP fun r => changed r == tracks.length),
-    ("baseline_unanimous", matrix.countP (unanimous Vote.baseline)),
-    ("candidate_unanimous", matrix.countP (unanimous Vote.candidate))]
+    ("stable", outcomes.countP fun r => r.changed == 0),
+    ("mixed", outcomes.countP Outcome.mixed), ("opposite", outcomes.countP Outcome.opposite),
+    ("all_changed", outcomes.countP fun r => r.changed == tracks.length),
+    ("baseline_unanimous", outcomes.countP Outcome.before),
+    ("candidate_unanimous", outcomes.countP Outcome.after)]
   return Json.mkObj (if rows then ("rows", toJson (matrix.map line)) :: result else result)
 
 def main (args : List String) : IO UInt32 := do

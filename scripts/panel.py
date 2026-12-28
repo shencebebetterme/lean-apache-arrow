@@ -72,13 +72,19 @@ def _reference(gold: Decisions, models: Mapping[str, Track]):
         before, after = ([values[i] for _, values in tables] for tables in (left, right))
         kinds = [_event(correct, a, b) for a, b in zip(before, after, strict=True)]
         diff = sum(a != b for a, b in zip(before, after, strict=True))
+        origin, target = len(set(before)) == 1, len(set(after)) == 1
+        if origin and target:
+            agreement = "same_choice" if before == after else "new_choice"
+        elif origin:
+            agreement = "split"
+        else:
+            agreement = "converged" if target else "neither"
         rows.append({
             "id": key, "gold": correct, "baseline": before, "candidate": after,
             "baseline_rows": [p[i] for p, _ in left], "candidate_rows": [p[i] for p, _ in right],
             "events": kinds, "changed": diff, "mixed": 0 < diff < len(models),
             "opposite": "loss" in kinds and "gain" in kinds,
-            "baseline_unanimous": len(set(before)) == 1,
-            "candidate_unanimous": len(set(after)) == 1,
+            "baseline_unanimous": origin, "candidate_unanimous": target, "agreement": agreement,
         })
     return {
         "rows": rows, "ok": True, "questions": len(rows), "models": len(models),

@@ -65,7 +65,10 @@ class PanelTests(unittest.TestCase):
             kinds = {(True, True): "retained", (False, True): "gain", (True, False): "loss"}
             expected = [kinds.get((x == gold, y == gold), "replacement" if x != y else "missed")
                         for x, y in [(a, b), (c, d)]]
+            name = {(False, False): "neither", (True, False): "split", (False, True): "converged",
+                    (True, True): "same_choice" if a == b else "new_choice"}
             self.assertEqual(r, {
+                "agreement": name[a == c, b == d],
                 "id": keys[i], "gold": gold, "baseline": [a, c], "candidate": [b, d],
                 "baseline_rows": [orders[j].index(i) for j in (0, 2)],
                 "candidate_rows": [orders[j].index(i) for j in (1, 3)],

@@ -1,7 +1,7 @@
 import Arrow.Migration
 
 /-! Workers can finish in a different order in every model and variant.
-    Identity and predictions, rather than row numbers, determine the outcome. -/
+    Identity and predictions determine the outcome across file layouts. -/
 
 namespace Arrow.Panel
 
