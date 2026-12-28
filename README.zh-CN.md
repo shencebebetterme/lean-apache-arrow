@@ -21,6 +21,36 @@ lake build
 [分区文件接口](docs/keyed.md)先拒绝空 ID、重复、缺失及多余的 ID，再与 PyArrow.take 逐行核对。
 加上 `--certify DIR` 即可生成可独立回放的 Lean 证明，覆盖所有分区以及完整的差异行清单。
 
+### 用真正的 ONNX 推理输出复现错位
+
+[可重放案例](docs/inference.md)在 CPU 上训练并运行小型分类器，使用 [UCI Wine 公开数据](https://archive.ics.uci.edu/dataset/109/wine)（CC BY 4.0）。两组 Parquet 输出含相同的 130 个留出样本，三类预测的计数均为 38、55、37，各有 128 行换位。
+
+| 三个分区的写入方式 | 按位置比较的差异数 | 按 ID 比较的差异数 |
+| --- | ---: | ---: |
+| 正确携带各自的预测 | 90 | **0** |
+| 打乱 ID，却沿用原来的标签顺序 | 0 | **90** |
+
+```sh
+lake build
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-inference.txt
+.venv/bin/python scripts/inference_demo.py --certify --output wine-run
+.venv/bin/python scripts/keyed_scale.py --rows 1000000 --partitions 8
+```
+
+第一条脚本生成两份 Lean 证明并经 Nanoda 独立回放。证明从 Arrow 字节开始，模型推理和文件解析由实测覆盖。第二条脚本使用独立的百万行合成数据，8 个 Parquet 分区中 999,992 行发生位移。Lean 可执行程序、PyArrow 和 DuckDB 逐条核对并找回全部 100 处注入变化，未生成百万行的具体证明。
+
+检查自己的文件时，可重复传入 `--candidate`。以下命令只显示前五个差异位置。完整证明中的行号列表不截断。
+
+```sh
+.venv/bin/python scripts/keyed.py wine-run/expected.parquet --id sample_id --column label \
+  --candidate wine-run/stale-2.parquet --candidate wine-run/stale-0.parquet \
+  --candidate wine-run/stale-1.parquet --candidate-column prediction --diff-limit 5
+python3 scripts/certify.py --by-id wine-run/proof-stale/snapshot.json --output wine-run/replay
+```
+
+这两条命令均应返回 1，表示有差异。返回 0 表示逐个 ID 对应的值完全一致，返回 2 表示 ID 无法一一对应、输入无效或证书检查失败。快照和证明文件包含原始数据及被掩码隐藏的内容，请放在私有目录。
+
 ## 三行就能暴露两种错误
 
 安装 [Elan](https://github.com/leanprover/elan) 后，在仓库中运行以下命令。Lean 版本固定为 4.35.0，无第三方 Lean 包依赖。

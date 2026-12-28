@@ -13,6 +13,7 @@ jobs:
     timeout-minutes: 20
     env:
       LEAN_NUM_THREADS: "4"
+      OPENBLAS_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -25,10 +26,14 @@ jobs:
         with:
           python-version: "3.13"
       - run: |
-          python -m pip install --only-binary=:all: -r requirements-duckdb.txt
+          python -m pip install --only-binary=:all: -r requirements-inference.txt
       - name: Check proofs, CLI, PyArrow dictionaries, IPC streams and the Parquet diff gate
         run: scripts/check.sh --pyarrow
       - name: Check SQL slice results and exact mismatch counts
         run: python3 scripts/duckdb_demo.py
+      - name: Compare a million shuffled IDs across eight Parquet partitions
+        run: python3 scripts/keyed_scale.py --rows 1000000 --partitions 8
+      - name: Replay matching and stale ONNX writebacks against PyArrow and DuckDB
+        run: python3 scripts/inference_demo.py --certify
       - name: Replay exported theorem proofs with Nanoda
         run: python3 scripts/replay.py

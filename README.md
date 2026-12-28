@@ -28,6 +28,30 @@ against PyArrow.take. Reject duplicate, null, extra or missing IDs before
 comparing predictions. Use `--certify DIR` for a replayable proof of the
 exact assignment across all partitions, including every changed row.
 
+### An ONNX writeback with identical class counts
+
+[Train and run a CPU classifier](docs/inference.md) on the public UCI Wine
+dataset. Both outputs cover the same 130 held-out IDs, with class counts
+38, 55 and 37. In each output 128 samples moved.
+
+| Three Parquet partitions | Differences by position | Differences by ID |
+| --- | ---: | ---: |
+| Correct worker output | 90 | **0** |
+| Shuffled IDs with the original sequence of labels | 0 | **90** |
+
+```sh
+lake build
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-inference.txt
+.venv/bin/python scripts/inference_demo.py --certify --output wine-run
+.venv/bin/python scripts/keyed_scale.py --rows 1000000 --partitions 8
+```
+
+The ONNX demo checks both writebacks in Lean and Nanoda. A separate
+million-row synthetic Parquet test moves 999,992 IDs. Lean's executable,
+PyArrow and DuckDB agree on all 100 injected changes. The concrete proofs
+start at the Arrow buffers. The larger stress test runs without a certificate.
+
 ## Reproduce the boundary case
 
 With [Elan](https://github.com/leanprover/elan) on your path, run from this directory.
@@ -262,6 +286,8 @@ would break that promise by inserting any of those defaults.
 | [Cross-batch slicing](Arrow/Chunked.lean) | A global slice over separate buffers gives the same rows and decoded null count after any change of chunk boundaries that preserves the input rows. |
 | [Producer comparison](Arrow/Compare.lean) | A match is equivalent to equality of all logical rows. A mismatch identifies the earliest difference, distinguishing a missing row from a present null. |
 | [Bounded diff](Arrow/Diff.lean) | The scan counts all unequal positions. It lists exactly the first N or all of them if fewer. Repartitioning either input preserves the report. |
+| [ID alignment](Arrow/Gather.lean) | Every accepted table yields a permutation of candidate positions. Gathering by those positions recovers every source ID. |
+| [Prediction identity](Arrow/Keyed.lean) | Zero changed positions is equivalent to permutation of the complete ID/value pairs. Every reported position identifies a lost pair. |
 | [Missing data](Arrow/View.lean) | Replacing the bytes of a null binary slot alone cannot change the output of any slice. |
 | [Summary query](Arrow/NullCount.lean) | Encoded nulls come from the parent bitmap. Decoded nulls additionally count valid keys to null entries. Lean uses no value payloads for these counts. |
 | [Dictionary lookup](Arrow/Dictionary.lean) | Every valid key is nonnegative and in range. A masked key never needs a dictionary target. |

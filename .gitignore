@@ -6,3 +6,4 @@ __pycache__/
 /case.json
 /correct.parquet
 /wrong-mask.parquet
+/wine-run/
