@@ -1,0 +1,9 @@
+{
+  "chunks": [
+    {"type": "int16", "offset": 1, "length": 3, "validity": "0b", "data": "00000a000b000c00"},
+    {"type": "int16", "length": 0, "data": ""},
+    {"type": "int16", "length": 3, "validity": "05", "data": "140015001600"},
+    {"type": "int16", "length": 2, "data": "1e001f00"}
+  ],
+  "slices": [[1, 6], [1, 4]]
+}

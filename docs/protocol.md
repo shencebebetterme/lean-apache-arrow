@@ -26,7 +26,8 @@ Hex encoding is case-insensitive on input and lowercase on output. There is no
 
 | Key | Interpretation |
 | --- | --- |
-| `column` | Required top-level array descriptor. |
+| `column` | A single array descriptor. Supply exactly one of `column` and `chunks`. |
+| `chunks` | Ordered array of descriptors of the same physical layout. An empty sequence and empty chunks are allowed. |
 | `slices` | Optional sequence of `[start, count]` pairs, applied in order. Starts beyond the end return an empty view at the end. Excess counts are trimmed. Omission means no slices. |
 | `type` | Required on each descriptor. See the layouts below. |
 | `length` | Required number of slots in this view. |
@@ -66,6 +67,13 @@ child intervals are half-open. `validity_bit` is `[byte, bit]` or null for an
 omitted bitmap. `physical_children` includes the child's own offset. Trace
 entries expose slot lengths, including lengths of masked spans.
 
+For [chunked input](../examples/chunks.json), the top-level offset is the logical
+index in the concatenated rows. The output `chunks` contains one pair
+`[physical_offset, length]` per original chunk. Empty descriptors preserve
+batch numbering even if PyArrow elides them. Trace entries include the original
+zero-based `chunk` number. The adapter compares native addresses for nonempty
+output chunks where addresses are observable.
+
 An invalid result has `ok: false` and `error` with a stable `code`, diagnostic
 `message` and, for layout failures, a `path` such as `column.child`.
 
@@ -87,7 +95,10 @@ command usage or file errors. JSONL reports each rejection inline and exits
 .venv/bin/python scripts/audit.py INPUT --column NAME --batch 0 --slice 7:20 --trace
 ```
 
-The adapter selects one batch by zero-based index. IPC files and streams use
+The adapter selects one batch by zero-based index. Alternatively pass
+`--all-batches` to read every batch as a separate chunk and apply the plan
+to the concatenated logical column. This loads and converts all selected
+buffers, so use bounded inputs. IPC files and streams use
 record batches as stored. Parquet and Feather v1 use PyArrow batches with a
 default maximum of 65,536 rows, adjustable by `--batch-size`. Feather v2 uses IPC.
 Strings and large strings use their physical binary layout. Unsupported types

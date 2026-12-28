@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a real PyArrow array or file batch against the Lean snapshot reader."""
+"""Check a PyArrow array or a chunked file column against the Lean snapshot reader."""
 
 from __future__ import annotations
 
@@ -58,10 +58,12 @@ def column(array: pa.Array) -> dict:
     return result
 
 
-def snapshot(array: pa.Array, steps: list[tuple[int, int]]) -> dict:
+def snapshot(array: pa.Array | pa.ChunkedArray, steps: list[tuple[int, int]]) -> dict:
     if sys.byteorder != "little":
         raise ValueError("only little-endian PyArrow buffers are supported")
     array.validate(full=True)
+    if isinstance(array, pa.ChunkedArray):
+        return {"chunks": [column(chunk) for chunk in array.chunks], "slices": steps}
     return {"column": column(array), "slices": steps}
 
 
@@ -124,6 +126,45 @@ def expected(array: pa.Array, *, summary=False, trace=False) -> dict:
     return reference
 
 
+def project(array: pa.ChunkedArray, selected: range) -> list[pa.Array]:
+    """Intersect a global interval with the original chunk boundaries."""
+    origin = 0
+    result = []
+    for part in array.chunks:
+        first = min(len(part), max(0, selected.start - origin))
+        last = min(len(part), max(0, selected.stop - origin))
+        result.append(part.slice(first, last - first))
+        origin += len(part)
+    return result
+
+
+def expected_chunks(array: pa.ChunkedArray, steps: list[tuple[int, int]], *,
+                    summary=False, trace=False) -> dict:
+    # PyArrow may drop empty descriptors, so compare only non-empty native chunks.
+    def visible(chunks):
+        return [(chunk.offset, len(chunk), buffer_ids(chunk)) for chunk in chunks if len(chunk)]
+
+    selected = range(len(array))
+    native = array
+    for start, count in steps:
+        native = native.slice(start, count)
+        selected = selected[start:start + count]
+        if visible(native.chunks) != visible(project(array, selected)):
+            raise ValueError("native ChunkedArray slice changed nonempty physical chunks")
+    parts = project(array, selected)
+    reference = {
+        "ok": True, "offset": selected.start, "length": len(native), "null_count": native.null_count,
+        "chunks": [[chunk.offset, len(chunk)] for chunk in parts],
+    }
+    if not summary:
+        reference["values"] = normalized(native.to_pylist())
+    if trace:
+        reference["trace"] = [
+            {**row, "chunk": i} for i, part in enumerate(parts) for row in trace_rows(part)
+        ]
+    return reference
+
+
 def compare(reference: dict, actual: dict) -> None:
     if not actual.get("ok"):
         raise ValueError(f"Lean rejected the snapshot: {actual.get('error')}")
@@ -148,7 +189,7 @@ def run(snapshot_data: dict, *, summary=False, trace=False) -> dict:
     return json.loads(process.stdout)
 
 
-def check_array(array: pa.Array, steps: list[tuple[int, int]], *, summary=False, trace=False,
+def check_array(array: pa.Array | pa.ChunkedArray, steps: list[tuple[int, int]], *, summary=False, trace=False,
                 save: Path | None = None) -> dict:
     data = snapshot(array, steps)
     if save is not None:
@@ -158,14 +199,19 @@ def check_array(array: pa.Array, steps: list[tuple[int, int]], *, summary=False,
             json.dump(data, out, indent=2)
             out.write("\n")
     result = run(data, summary=summary, trace=trace)
-    view = sliced(array, steps)
-    compare(expected(view, summary=summary, trace=trace), result)
+    if isinstance(array, pa.ChunkedArray):
+        compare(expected_chunks(array, steps, summary=summary, trace=trace), result)
+        parts = array.chunks
+    else:
+        compare(expected(sliced(array, steps), summary=summary, trace=trace), result)
+        parts = [array]
     return {
         "ok": True,
         "pyarrow": pa.__version__,
         "type": str(array.type),
         "input_rows": len(array),
-        "input_buffer_bytes": sum(b.size for b in array.buffers() if b is not None),
+        "input_chunks": len(parts),
+        "input_buffer_bytes": sum(b.size for part in parts for b in part.buffers() if b is not None),
         "slices": steps,
         "pyarrow_addresses_unchanged": True,
         "compared": "metadata" if summary else "metadata_and_values",
@@ -173,25 +219,37 @@ def check_array(array: pa.Array, steps: list[tuple[int, int]], *, summary=False,
     }
 
 
-def select(source: pa.NativeFile, name: str, index: int, batch_size: int) -> pa.Array:
-    """Read exactly one record batch. Parquet batches use the selected batch size."""
+def select(source: pa.NativeFile, name: str, index: int | None,
+           batch_size: int) -> pa.Array | pa.ChunkedArray:
+    """Read one record batch, or keep every selected batch as a separate chunk."""
     magic = source.read_at(6, 0)
     if magic.startswith(b"PAR1"):
         import pyarrow.parquet as pq
 
         reader = pq.ParquetFile(source)
         batches = reader.iter_batches(columns=[name], batch_size=batch_size)
+        schema = reader.schema_arrow
     elif magic.startswith(b"ARROW1"):
         reader = pa.ipc.open_file(source)
-        if index >= reader.num_record_batches:
-            raise ValueError(f"batch {index} is out of range")
-        return reader.get_batch(index).column(name)
+        if index is not None:
+            if index >= reader.num_record_batches:
+                raise ValueError(f"batch {index} is out of range")
+            return reader.get_batch(index).column(name)
+        batches = (reader.get_batch(i) for i in range(reader.num_record_batches))
+        schema = reader.schema
     elif magic.startswith(b"FEA1"):
         import pyarrow.feather as feather
 
-        batches = feather.read_table(source, columns=[name]).to_batches(max_chunksize=batch_size)
+        table = feather.read_table(source, columns=[name])
+        batches = table.to_batches(max_chunksize=batch_size)
+        schema = table.schema
     else:
         batches = pa.ipc.open_stream(source)
+        schema = batches.schema
+    if index is None:
+        ty = schema.field(name).type
+        layout(ty)
+        return pa.chunked_array([batch.column(name) for batch in batches], type=ty)
     for i, batch in enumerate(batches):
         if i == index:
             return batch.column(name)
@@ -217,7 +275,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path, help="IPC file/stream, Feather or Parquet")
     parser.add_argument("--column", required=True, help="top-level column name")
-    parser.add_argument("--batch", type=nonnegative, default=0, help="zero-based batch index")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--batch", type=nonnegative, default=0, help="zero-based batch index")
+    group.add_argument("--all-batches", action="store_true",
+                       help="load the entire column and slice across batch boundaries")
     parser.add_argument("--batch-size", type=nonnegative, default=65536, help="Parquet or Feather v1")
     parser.add_argument("--slice", dest="steps", action="append", type=pair, default=[],
                         metavar="START:COUNT", help="relative to the previous slice, repeatable")
@@ -231,7 +292,7 @@ def main() -> int:
         parser.error("--batch-size must be positive")
     try:
         with pa.memory_map(str(args.file), "r") as source:
-            array = select(source, args.column, args.batch, args.batch_size)
+            array = select(source, args.column, None if args.all_batches else args.batch, args.batch_size)
             report = check_array(array, args.steps, summary=args.summary, trace=args.trace, save=args.save)
         print(json.dumps(report, separators=(",", ":")))
         return 0

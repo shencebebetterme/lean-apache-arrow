@@ -96,27 +96,52 @@ def corpus():
                     yield array, steps
 
 
-def differential():
+def chunked_corpus():
+    for large in (False, True):
+        for array in (masked_binary(large), masked_list(large)):
+            pieces = [array.slice(i, n) for i, n in [(0, 1), (1, 0), (1, 7), (8, 2), (10, 6)]]
+            chunks = pa.chunked_array(pieces)
+            for start, count in itertools.product(range(18), repeat=2):
+                yield chunks, [(start, count)]
+    rng = random.Random(SEED + 1)
+    for ty in data_types():
+        yield pa.chunked_array([], type=ty), [(0, 0)]
+        for n in (0, 1, 7, 8, 16, 31):
+            # Independent buffers, including a chunk with zero length.
+            chunks = pa.chunked_array([
+                pa.array([value(rng, ty) for _ in range(size + i)], type=ty).slice(i)
+                for i, size in enumerate((n, 0, n + 1, 1, max(0, n - 1)))
+            ])
+            yield chunks, []
+            yield chunks, [(n, n + 2)]
+            yield chunks, [(max(0, n - 1), n * 2 + 1), (1, n + 1)]
+            yield chunks, [(n, len(chunks)), (len(chunks), 1), (7, 99)]
+
+
+def differential(*, chunked=False):
     count = 0
     rows = 0
     comparisons = 0
     types = set()
-    generator = iter(corpus())
+    generator = iter(chunked_corpus() if chunked else corpus())
     while items := list(itertools.islice(generator, 128)):
         source = []
         references = []
         for array, steps in items:
             types.add(str(array.type))
             source.append(json.dumps(audit.snapshot(array, steps)))
-            native = audit.sliced(array, steps)
+            if chunked:
+                reference = audit.expected_chunks(array, steps, trace=True)
+            else:
+                reference = audit.expected(audit.sliced(array, steps), trace=True)
             comparisons += len(steps)
             logical = array.to_pylist()
             for start, n in steps:
                 logical = logical[start:start+n]
-            if logical != native.to_pylist():
+            if audit.normalized(logical) != reference["values"]:
                 raise AssertionError("native PyArrow slice disagrees with Python list slicing")
-            references.append(audit.expected(native, trace=True))
-            rows += len(native)
+            references.append(reference)
+            rows += reference["length"]
         process = subprocess.run(
             [audit.EXE, "--jsonl", "--trace"], text=True, capture_output=True, timeout=90,
             input="\n".join(source) + "\n", check=True,
@@ -130,7 +155,8 @@ def differential():
             except ValueError as exc:
                 raise AssertionError(f"case {count} failed: {src}\n{reference}\n{response}") from exc
             count += 1
-    print(f"PyArrow {pa.__version__} | seed {SEED} | {len(types)} types | "
+    kind = "ChunkedArray" if chunked else "Array"
+    print(f"PyArrow {pa.__version__} {kind} | seed {SEED + int(chunked)} | {len(types)} types | "
           f"{count} cases | {rows} output rows | {comparisons} native buffer identity checks")
 
 
@@ -155,6 +181,13 @@ def file_tests():
                             raise AssertionError(f"misread {path.suffix} batch {batch} column {name}")
                         audit.check_array(array, [(5, 6), (2, 3)], summary=batch == 1, trace=True)
                         count += 1
+            for name in table.column_names:
+                with pa.memory_map(str(path), "r") as src:
+                    chunks = audit.select(src, name, None, 11)
+                    if not chunks.equals(table[name]):
+                        raise AssertionError(f"misread {path.suffix} chunks in column {name}")
+                    audit.check_array(chunks, [(7, 9), (1, 5)], trace=True)
+                    count += 1
         print(f"{count} IPC file / stream / Feather v2 / Parquet batch and column checks")
         snap = root / "saved.json"
         args = [sys.executable, audit.ROOT / "scripts" / "audit.py", root / "test.arrow",
@@ -166,6 +199,10 @@ def file_tests():
             raise AssertionError("saved snapshot did not replay")
         if subprocess.run(args, capture_output=True, timeout=30).returncode != 1:
             raise AssertionError("existing snapshot must not be overwritten")
+        whole = args[:5] + ["--all-batches", "--slice", "10:3", "--summary"]
+        proc = subprocess.run(whole, check=True, text=True, capture_output=True, timeout=30)
+        if json.loads(proc.stdout)["lean"]["chunks"] != [[10, 1], [0, 2]]:
+            raise AssertionError("whole-column query did not preserve chunk boundaries")
 
 
 def explicit_rejections():
@@ -181,4 +218,5 @@ def explicit_rejections():
 if __name__ == "__main__":
     explicit_rejections()
     differential()
+    differential(chunked=True)
     file_tests()

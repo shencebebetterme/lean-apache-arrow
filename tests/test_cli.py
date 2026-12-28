@@ -161,6 +161,31 @@ class TestCli(unittest.TestCase):
         self.assertEqual([x["values"] for x in results], [["", "abff"], ["abff"], [], []])
         self.assertEqual([x["offset"] for x in results], [0, 1, 2, 1])
 
+    def test_chunks(self):
+        out = json.loads(invoke("--trace", fixture("chunks")))
+        self.assertEqual(out["offset"], 2)
+        self.assertEqual(out["values"], [12, 20, None, 22])
+        self.assertEqual(out["chunks"], [[3, 1], [0, 0], [0, 3], [0, 0]])
+        self.assertEqual([r["chunk"] for r in out["trace"]], [0, 2, 2, 2])
+        self.assertEqual(out["null_count"], 1)
+        cases = [{"chunks": []}, {"chunks": [binary([0]), binary([0])], "slices": [[4, 9]]}]
+        self.assertEqual([r["values"] for r in batch(cases)], [[], []])
+
+    def test_rejected_chunks(self):
+        cases = [
+            {"chunks": [binary([0]), binary([0], width=8)]},
+            {"chunks": [], "column": binary([0])},
+            {"chunks": [{"type": k, "length": 1, "data": "00"} for k in ("int8", "uint8")]},
+            {"chunks": [{"type": "list", "length": 0, "offsets": "00000000",
+                         "child": binary([0], width=width)} for width in (4, 8)]},
+            {"chunks": [binary([0, 2]), binary([0, 3])], "slices": [[0, 1]]},
+        ]
+        results = batch(cases)
+        for item in results[:-1]:
+            self.assertEqual(item["error"]["code"], "input")
+        self.assertEqual(results[-1]["error"]["code"], "offset_out_of_bounds")
+        self.assertEqual(results[-1]["error"]["path"], "chunks[1]")
+
     def test_all_byte_bitmaps(self):
         inputs = [{"column": {"type": "bool", "data": "a5", "length": 8, "validity": f"{b:02x}"}}
                   for b in range(256)]

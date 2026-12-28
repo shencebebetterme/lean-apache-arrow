@@ -135,13 +135,37 @@ private def parseSlice (j : Json) : Except String Request := do
   let #[start, count] ← j.getArr? | throw "each slice must be [start, count]"
   return ⟨← start.getNat?, ← count.getNat?⟩
 
-def parse (src : String) : Except String (View × Plan) := do
+private inductive Source where
+  | single (v : View)
+  | chunks (views : Array View)
+
+private def sameLayout : Column → Column → Bool
+  | .binary x _, .binary y _ => decide (x.width = y.width)
+  | .list x _ a, .list y _ b => decide (x.width = y.width) && sameLayout a b
+  | .boolean _ _, .boolean _ _ => true
+  | .integer _ x p _, .integer _ y q _ => decide (x = y ∧ p = q)
+  | _, _ => false
+
+private def parse (src : String) : Except String (Source × Plan) := do
   let j ← parseJson src
-  onlyFields j ["column", "slices"]
-  let column ← (parseColumn (← j.getObjVal? "column") 64).mapError ("column: " ++ ·)
-  let slices := ((← j.getObj?).get? "slices").getD (.arr #[])
+  let obj ← j.getObj?
+  let slices := (obj.get? "slices").getD (.arr #[])
   let plan ← (← slices.getArr?).toList.mapM parseSlice
-  return (column, plan)
+  if obj.contains "chunks" then
+    onlyFields j ["chunks", "slices"]
+    let chunks ← (← j.getObjVal? "chunks").getArr?
+    let mut views : Array View := #[]
+    for chunk in chunks do
+      let label := s!"chunks[{views.size}]"
+      let v ← (parseColumn chunk 64).mapError (fun e => s!"{label}: {e}")
+      if let some first := views[0]? then
+        unless sameLayout first.column v.column do throw s!"{label}: incompatible layout"
+      views := views.push v
+    return (.chunks views, plan)
+  else
+    onlyFields j ["column", "slices"]
+    let v ← (parseColumn (← j.getObjVal? "column") 64).mapError ("column: " ++ ·)
+    return (.single v, plan)
 
 private def hex (data : List UInt8) : String :=
   data.foldl (fun s b => (s.push (b.toNat / 16).digitChar).push (b.toNat % 16).digitChar) ""
@@ -184,11 +208,36 @@ private def problem (path : String) : Fault → Json
 private def failure (e : Json) : Json :=
   Json.mkObj [("ok", false), ("error", e)]
 
-/-- A snapshot is validated before any subview is taken. -/
+private def checkChunks (views : Array View) : Except Json Chunked := do
+  let mut checked := #[]
+  for v in views do
+    match v.check with
+    | .error f => throw (problem s!"chunks[{checked.size}]" f)
+    | .ok c => checked := checked.push c
+  return ⟨checked.toList⟩
+
+private def renderChunks (cs : Chunked) (steps : Plan) (summary trace : Bool) : Json := Id.run do
+  let result := cs.slice steps
+  let windows := result.parts.map fun c => bounds c.view.window.offset c.view.window.length
+  let mut fields : List (String × Json) := [("ok", true), ("chunks", Json.arr windows.toArray),
+    ("offset", (cs.selection steps).offset), ("length", result.length), ("null_count", result.nullCount)]
+  if !summary then fields := ("values", Json.arr (result.decode.map toValue).toArray) :: fields
+  if trace then
+    let rows := result.parts.zipIdx.flatMap fun (c, idx) =>
+      c.view.window.collect fun i =>
+        (traceRow c.view.column i).mergeObj (Json.mkObj [("chunk", idx)])
+    fields := ("trace", Json.arr rows.toArray) :: fields
+  return Json.mkObj fields
+
+/-- Validate the complete declared snapshot before taking any subview. -/
 def run (src : String) (summary trace : Bool) : Bool × Json :=
   match parse src with
   | .error e => (false, failure (Json.mkObj [("code", "input"), ("message", e)]))
-  | .ok (v, steps) =>
+  | .ok (.chunks views, steps) =>
+    match checkChunks views with
+    | .error err => (false, failure err)
+    | .ok cs => (true, renderChunks cs steps summary trace)
+  | .ok (.single v, steps) =>
     match v.check with
     | .error f => (false, failure (problem "column" f))
     | .ok checked => Id.run do

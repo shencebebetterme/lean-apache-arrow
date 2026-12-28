@@ -36,9 +36,17 @@ lake exe arrow-slice --summary examples/binary.json
 lake exe arrow-slice examples/nested.json
 # {"length":4,"null_count":1,"offset":0,"ok":true,"values":[[7,null],[],null,[-2,256]]}
 
+lake exe arrow-slice examples/chunks.json
+# {"chunks":[[3,1],[0,0],[0,3],[0,0]],"length":4,"null_count":1,"offset":2,"ok":true,"values":[12,20,null,22]}
+
 lake exe arrow-slice examples/descending.json
 # exits 1, descending_offsets at offset[1] > offset[2], even though slot 1 is null
 ```
+
+In the chunked example, the last row of one batch and three rows from another
+form the answer. The zero-length entry in between does not shift any logical
+index. Each output pair records the physical offset and length for one original
+chunk, including empty chunks.
 
 ## Check a real file
 
@@ -54,7 +62,11 @@ python3 -m venv .venv
 .venv/bin/python scripts/make_demo.py demo.arrow
 .venv/bin/python scripts/audit.py demo.arrow --column event --slice 6:5 --slice 1:3 --trace
 .venv/bin/python scripts/audit.py demo.arrow --batch 1 --column tokens --summary
+.venv/bin/python scripts/audit.py demo.arrow --all-batches --column event --slice 9:5 --trace
 ```
+
+By default the adapter selects the first record batch. Use `--all-batches`
+on bounded files to check a global slice across the entire column.
 
 Use `--save case.json` to save a reproducer for `arrow-slice`.
 **Snapshots contain complete raw buffers, including masked bytes and rows outside
@@ -67,9 +79,10 @@ operation inside the model changes metadata alone.
 | --- | --- |
 | [Layout checker](Arrow/Segments.lean) | A linear adjacency scan is equivalent to requiring every visible offset pair to be ordered, in range and nonnegative, with sufficient buffer coverage. |
 | [End-to-end theorem](Arrow/View.lean) | Once a view passes, every chain of slices keeps the same column, has in-bounds recursive accesses, and decodes to logical `drop` and `take`. |
+| [Cross-batch slicing](Arrow/Chunked.lean) | A global slice over separate buffers gives the same rows and null count after any change of chunk boundaries that preserves the input rows. |
 | [Missing data](Arrow/View.lean) | Replacing the bytes of a null binary slot alone cannot change the output of any slice. |
 | [Summary query](Arrow/NullCount.lean) | Counting unset validity bits gives exactly the null count of the logical result without decoding payload values. |
-| [Native differential tests](tests/pyarrow_diff.py) | PyArrow 27.0.0 matched on 3,312 cases across 20 types, 18,426 output rows, 5,040 address checks and 24 file/batch/column checks. |
+| [Native differential tests](tests/pyarrow_diff.py) | PyArrow 27.0.0 matched on 3,312 Array and 1,746 ChunkedArray cases across 20 types, 31,056 output rows, 7,002 slice steps and 36 file/batch/column checks. |
 
 Supported layouts are Boolean, signed and unsigned 8/16/32/64-bit integers,
 Binary, LargeBinary, List and LargeList at arbitrary nesting depth in Lean.
@@ -83,6 +96,7 @@ the PyArrow implementation and a full Arrow conformance audit are outside the pr
 ```sh
 scripts/check.sh             # build, examples, axiom audit, kernel replay, CLI regressions
 scripts/check.sh --pyarrow   # also compare with PyArrow after the optional install above
+python3 scripts/replay.py   # replay exported theorem roots independently with Nanoda
 ```
 
 The default checks need Bash, Elan and Python 3 with its standard library.

@@ -15,6 +15,9 @@ import Lean
 #print axioms Arrow.View.check_slice_decode
 #print axioms Arrow.null_bytes_unobservable
 #print axioms Arrow.Checked.slice_nullCount
+#print axioms Arrow.Chunked.slice_correct
+#print axioms Arrow.Chunked.same_storage
+#print axioms Arrow.Chunked.rechunk_invariant
 
 open Lean in
 run_cmd do

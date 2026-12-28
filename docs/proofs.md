@@ -37,6 +37,23 @@ in these two paths. `Plan.logical` repeatedly drops and takes logical rows.
 `View.check_slice_decode` proves that both paths agree, that the storage
 description is unchanged and that all selected recursive addresses are in bounds.
 
+## Chunked columns
+
+[Chunked](../Arrow/Chunked.lean) fuses a plan on the concatenated row count,
+then computes a relative window per record batch. The actual payloads remain
+separate. The key law distributes `drop` and `take` over concatenation. For
+a first chunk of length `n` the remainder starts at `start - n` and requests
+`count - (n - start)` rows, using saturating natural subtraction.
+
+`Chunked.slice_correct` and `Chunked.slice_nullCount` prove agreement with
+logical concatenation, including empty chunks and requests beyond the end.
+`Chunked.same_storage` retains every original column in order.
+`Chunked.rechunk_invariant` states that a rewrite preserving the input logical
+rows also preserves every sliced output and its null count.
+[PyArrow ChunkedArray.slice](https://arrow.apache.org/docs/python/generated/pyarrow.ChunkedArray.html#pyarrow.ChunkedArray.slice)
+can omit empty descriptors. Differential tests compare the nonempty native
+chunk addresses and reconstruct the original chunk numbering for the trace.
+
 ## Specification to source
 
 | Rule | Lean implementation and theorem |
@@ -70,6 +87,9 @@ separate from metadata-only slice selection.
 contracts and checks all theorem declarations under `Arrow` in the proof
 library. Allowed axioms are `propext`, `Classical.choice` and `Quot.sound`.
 `scripts/check.sh` also replays the built modules with Lean's kernel.
+[The replay script](../scripts/replay.py) enumerates public proof-library theorem
+roots, verifies each exported theorem is present and runs Nanoda on the export
+including dependencies. Generated lemmas are included in the reported count.
 The corpus in [pyarrow_diff.py](../tests/pyarrow_diff.py) uses a fixed seed,
 native buffer snapshots, full value and trace comparison, and a separate
 Python list oracle. These tests exercise the implementation boundary.
