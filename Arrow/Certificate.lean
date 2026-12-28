@@ -318,7 +318,8 @@ def renderBatches (source candidate : Keyed.Table) (left right : Chunked)
     "      source.logical.entries[d.row]? = some (d.id, expected) ∧",
     "      candidate.logical.entries[d.candidateRow]? = some (d.id, actual) ∧",
     "      (d.row ∈ verdict.changed ↔ expected ≠ actual) :=",
-    "  batchResult.outputs result rfl rfl mem", "",
+    "  Batches.physical_outputs sourceIds candidateIds sourceValues candidateValues",
+    "    sourceBatchValues candidateBatchValues batchResult result mem", "",
     "theorem batchOverlap : Batches.overlap verdict batchReport = " ++
       s!"{Batches.overlap v r} := by decide +kernel", "",
     "theorem batchJointRows (i : Nat) : i ∈ Batches.overlap verdict batchReport ↔",

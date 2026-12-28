@@ -83,6 +83,19 @@ theorem joint (h : Certified x y r) {source target : Rows} {v : Verdict}
 
 end Certified
 
+/-- Assemble the shared physical ID columns before instantiating the
+    outputs theorem. This avoids normalizing payloads to compare projections
+    of two different tables during independent kernel replay. -/
+theorem physical_outputs (sid tid sv tv sb tb : Chunked) {r : List Witness} {v : Verdict}
+    (h : Certified (Table.mk sid sb).logical (Table.mk tid tb).logical r)
+    (output : Keyed.Certified (Table.mk sid sv).logical (Table.mk tid tv).logical v)
+    {d : Witness} (member : d ∈ r) :
+    ∃ expected actual,
+      (Table.mk sid sv).logical.entries[d.row]? = some (d.id, expected) ∧
+      (Table.mk tid tv).logical.entries[d.candidateRow]? = some (d.id, actual) ∧
+      (d.row ∈ v.changed ↔ expected ≠ actual) :=
+  h.outputs output rfl rfl member
+
 theorem check_iff (x y : Table) :
     (∃ r, check x y = some r) ↔ Compatible x.logical y.logical ∧
       (∀ c ∈ x.logical.values, integer c) ∧ (∀ c ∈ y.logical.values, integer c) := by

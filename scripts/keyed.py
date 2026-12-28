@@ -111,8 +111,13 @@ def _check_result(ref, lean, status, length, limit, reveal):
         raise ValueError("PyArrow.take and Lean disagree on the aligned rows")
     if not rows:
         return
-    err = lean["error"]
-    if (err["code"] != "row_mismatch" or err["row"] != rows[0]
+    if lean["error"]["code"] != "row_mismatch":
+        raise ValueError("expected a prediction mismatch")
+    _check_first(ref, lean["error"], reveal)
+
+
+def _check_first(ref, err, reveal):
+    if (err["row"] != ref["rows"][0]
             or err["candidate_row"] != ref["candidate_row"]
             or ("id" in err) != reveal or (reveal and err["id"] != ref["id"])):
         raise ValueError("PyArrow and Lean disagree on the first misassigned prediction")

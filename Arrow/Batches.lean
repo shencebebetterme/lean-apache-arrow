@@ -31,8 +31,15 @@ def inspect (left right : Index.Cache) (p : Pair) : Witness :=
 def observe (ps : List Pair) : Pair → Witness :=
   inspect (Index.build before after ps) (Index.build after before ps)
 
+/-- Bind both indexes before mapping. A partially applied `observe`
+    can cause native code to rebuild them for each request. -/
 def changes (a : Alignment) : List Witness :=
-  (a.pairs.map (observe a.pairs)).filter Witness.changed
+  let left := Index.build before after a.pairs
+  let right := Index.build after before a.pairs
+  (a.pairs.map (inspect left right)).filter Witness.changed
+
+theorem changes_eq (a : Alignment) :
+    changes a = (a.pairs.map (observe a.pairs)).filter Witness.changed := rfl
 
 def finish (a : Alignment) : Option (List Witness) :=
   if admissible a then some (changes a) else none
@@ -103,6 +110,27 @@ theorem unique {x : Rows} (h : x.Valid) {id : Int} {a b : Cell}
     exact h.unique
   exact (Prod.mk.inj (unique_entry nd ha hb rfl)).2
 
+theorem Facts.distinct {x y : Rows} {d : Witness} (h : Facts x y d) :
+    d.missing ≠ some d.id ∧ d.added ≠ some d.id := by
+  exact ⟨fun lost => (h.lost.witness _ lost).2 (List.mem_iff_getElem?.mpr ⟨_, h.target⟩),
+    fun gained => (h.gained.witness _ gained).2 (List.mem_iff_getElem?.mpr ⟨_, h.source⟩)⟩
+
+/-- Two sample IDs ran in one execution call. Its numeric label is immaterial. -/
+def Together (x : Rows) (i j : Int) : Prop :=
+  ∃ s, Member x s i ∧ Member x s j
+
+theorem together_iff {x : Rows} (valid : x.Valid) {i s : Int} (m : Member x s i) (j : Int) :
+    Together x i j ↔ Member x s j := by
+  constructor
+  · rintro ⟨t, first, second⟩
+    rwa [← Cell.integer.inj (unique valid first m)]
+  · exact fun second => ⟨s, m, second⟩
+
+private theorem partner {x y : Rows} {ps : List Pair} {f g : Index.Label}
+    (h : Prepared x y ps f g) {i s : Int} (m : Member x s i) : ∃ t, Member y t i := by
+  obtain ⟨p, hp, eq⟩ := List.mem_map.mp (h.left.mem_iff.mpr m)
+  exact ⟨g p, h.right.mem_iff.mp (List.mem_map.mpr ⟨p, hp, by rw [(Prod.mk.inj eq).1]⟩)⟩
+
 namespace Certified
 
 variable {x y : Rows} {r : List Witness}
@@ -114,6 +142,7 @@ theorem compatible (h : Certified x y r) : Compatible x y := by
 theorem witness (h : Certified x y r) {d : Witness} (mem : d ∈ r) :
     Facts x y d ∧ ¬ SameMembers x y d.expectedBatch d.actualBatch := by
   obtain ⟨a, aligned, ok, rfl⟩ := h
+  rw [changes_eq] at mem
   obtain ⟨mem, changed⟩ := List.mem_filter.mp mem
   obtain ⟨p, hp, rfl⟩ := List.mem_map.mp mem
   have result := facts aligned ok hp
@@ -122,7 +151,7 @@ theorem witness (h : Certified x y r) {d : Witness} (mem : d ∈ r) :
 /-- Each changed request appears once, in original reference order. -/
 theorem strict (h : Certified x y r) : (r.map Witness.row).Pairwise (· < ·) := by
   obtain ⟨a, aligned, _, rfl⟩ := h
-  unfold changes
+  rw [changes_eq]
   refine List.Pairwise.sublist (List.filter_sublist.map Witness.row) ?_
   have pos : (a.pairs.map Prod.fst).map Prod.snd = List.range' 0 x.entries.length := by
     rw [aligned.source, List.zipIdx_map_snd]
@@ -156,6 +185,7 @@ theorem rows (h : Certified x y r) (i : Nat) :
     rw [sampleId] at right
     have target := Cell.integer.inj (unique aligned.valid.candidate right
       (List.mem_iff_getElem?.mpr ⟨j, dst⟩))
+    rw [changes_eq]
     refine List.mem_map.mpr ⟨observe a.pairs p, List.mem_filter.mpr
       ⟨List.mem_map.mpr ⟨p, hp, rfl⟩, result.changed_iff.mpr ?_⟩, row⟩
     change ¬ SameMembers x y (before p) (after p)
@@ -168,6 +198,34 @@ theorem decision (h : Certified x y r) :
   | nil => simp
   | cons d ds =>
     exact ⟨by simp, fun none => (none d.row (by simp)).elim⟩
+
+/-- The empty report characterizes equality of the pairwise co-batching
+    relations across the whole ID space. Labels and physical order can differ. -/
+theorem together (h : Certified x y r) :
+    r = [] ↔ ∀ i j, Together x i j ↔ Together y i j := by
+  have valid := h.compatible
+  rw [h.decision]
+  constructor
+  · intro clear i j
+    have same {s t : Int} (left : Member x s i) (right : Member y t i) : SameMembers x y s t := by
+      obtain ⟨k, hk⟩ := List.mem_iff_getElem?.mp left
+      obtain ⟨l, hl⟩ := List.mem_iff_getElem?.mp right
+      exact Classical.byContradiction fun bad => clear k ⟨i, s, t, l, hk, hl, bad⟩
+    obtain ⟨_, aligned, ok, _⟩ := h
+    have prep := prepare aligned ok
+    constructor
+    · rintro ⟨s, a, b⟩
+      obtain ⟨t, c⟩ := partner prep a
+      exact ⟨t, c, (same a c j).mp b⟩
+    · rintro ⟨t, a, b⟩
+      obtain ⟨s, c⟩ := partner prep.swap a
+      exact ⟨s, c, (same c a j).mpr b⟩
+  · rintro same k ⟨i, s, t, l, hk, hl, bad⟩
+    apply bad
+    intro j
+    have left : Member x s i := List.mem_iff_getElem?.mpr ⟨k, hk⟩
+    have right : Member y t i := List.mem_iff_getElem?.mpr ⟨l, hl⟩
+    rw [← together_iff valid.expected left, ← together_iff valid.candidate right, same]
 
 end Certified
 

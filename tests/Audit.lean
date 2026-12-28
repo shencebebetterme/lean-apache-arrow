@@ -90,6 +90,9 @@ import Lean
 #print axioms Arrow.Batches.Index.size_eq
 #print axioms Arrow.Batches.Prepared.inclusion
 #print axioms Arrow.Batches.Facts.changed_iff
+#print axioms Arrow.Batches.Facts.distinct
+#print axioms Arrow.Batches.Certified.together
+#print axioms Arrow.Batches.changes_eq
 #print axioms Arrow.Batches.certified
 #print axioms Arrow.Batches.Certified.columns
 #print axioms Arrow.Batches.Certified.witness
@@ -101,6 +104,7 @@ import Lean
 #print axioms Arrow.Batches.Certified.joint
 #print axioms Arrow.Batches.check_iff
 #print axioms Arrow.Batches.replay_eq
+#print axioms Arrow.Batches.physical_outputs
 #print axioms Arrow.Batches.physical_entry
 
 open Lean in
