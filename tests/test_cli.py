@@ -98,11 +98,21 @@ class TestCli(unittest.TestCase):
             (binary([0, 1], validity=""), "short_validity"),
             ({"type": "int64", "length": 1, "data": "00" * 7}, "short_values"),
             ({"type": "bool", "offset": 7, "length": 2, "data": "00"}, "short_bits"),
-            ({"type": "bool", "offset": 8, "length": 1, "data": "ffff", "validity": "ff"},
-             "short_validity"),
+            (
+                {"type": "bool", "offset": 8, "length": 1, "data": "ffff", "validity": "ff"},
+                "short_validity",
+            ),
             ({"type": "uint8", "offset": 0, "length": 2**63 - 1, "data": ""}, "short_values"),
-            ({"type": "list", "length": 1, "validity": "00", "offsets": "0000000001000000",
-              "child": binary([0, 3])}, "offset_out_of_bounds"),
+            (
+                {
+                    "type": "list",
+                    "length": 1,
+                    "validity": "00",
+                    "offsets": "0000000001000000",
+                    "child": binary([0, 3]),
+                },
+                "offset_out_of_bounds",
+            ),
         ]
         results = batch([{"column": col, "slices": [[0, 0]]} for col, _ in malformed])
         for (_, expected), result in zip(malformed, results):
@@ -113,8 +123,14 @@ class TestCli(unittest.TestCase):
     def test_bad_input_and_recovery(self):
         sample = '{"type":"uint8","length":1,"data":"00"}'
         bad = [
-            "", "not a snapshot", "[]", "{}", "null", '{"column":' + sample + ',}',
-            '{"column":' + sample + '}{}', '{"column":' + sample + ',"column":null}',
+            "",
+            "not a snapshot",
+            "[]",
+            "{}",
+            "null",
+            '{"column":' + sample + ",}",
+            '{"column":' + sample + "}{}",
+            '{"column":' + sample + ',"column":null}',
             '{"column":' + sample + ',"colu\\u006dn":null}',
             '{"column":{"type":"int32","length":1e9,"data":""}}',
             '{"column":{"type":"int32","length":01,"data":""}}',
@@ -147,17 +163,18 @@ class TestCli(unittest.TestCase):
                 bound = 2 ** (bits - int(signed))
                 values = [-bound if signed else 0, 1, bound - 1]
                 data = b"".join(x.to_bytes(bits // 8, "little", signed=signed) for x in values)
-                cases.append(({"column": {"type": kind, "data": data.hex(), "length": len(values)}},
-                              values))
+                cases.append(
+                    ({"column": {"type": kind, "data": data.hex(), "length": len(values)}}, values)
+                )
         results = batch([src for src, _ in cases])
         for (_, values), result in zip(cases, results):
             self.assertEqual(result["values"], values)
 
     def test_clamped_and_empty(self):
         src = {"column": binary([0, 0, 2], width=8, data="AbFF")}
-        results = batch([{**src, "slices": steps} for steps in (
-            [], [[1, 500]], [[2**63 - 1, 2]], [[1, 0], [999, 999]]
-        )])
+        results = batch(
+            [{**src, "slices": steps} for steps in ([], [[1, 500]], [[2**63 - 1, 2]], [[1, 0], [999, 999]])]
+        )
         self.assertEqual([x["values"] for x in results], [["", "abff"], ["abff"], [], []])
         self.assertEqual([x["offset"] for x in results], [0, 1, 2, 1])
 
@@ -176,8 +193,12 @@ class TestCli(unittest.TestCase):
             {"chunks": [binary([0]), binary([0], width=8)]},
             {"chunks": [], "column": binary([0])},
             {"chunks": [{"type": k, "length": 1, "data": "00"} for k in ("int8", "uint8")]},
-            {"chunks": [{"type": "list", "length": 0, "offsets": "00000000",
-                         "child": binary([0], width=width)} for width in (4, 8)]},
+            {
+                "chunks": [
+                    {"type": "list", "length": 0, "offsets": "00000000", "child": binary([0], width=width)}
+                    for width in (4, 8)
+                ]
+            },
             {"chunks": [binary([0, 2]), binary([0, 3])], "slices": [[0, 1]]},
         ]
         results = batch(cases)
@@ -186,12 +207,61 @@ class TestCli(unittest.TestCase):
         self.assertEqual(results[-1]["error"]["code"], "offset_out_of_bounds")
         self.assertEqual(results[-1]["error"]["path"], "chunks[1]")
 
+    def test_candidate_null_vs_empty(self):
+        path = fixture("wrong-mask")
+        result = json.loads(invoke("--trace", path, status=1))
+        error = result["error"]
+        self.assertEqual(error["code"], "row_mismatch")
+        self.assertEqual(error["row"], 1)
+        self.assertEqual(error["expected"]["address"]["index"], 8)
+        self.assertIsNone(error["expected"]["value"])
+        self.assertEqual(error["actual"]["value"], "")
+        summary = json.loads(invoke("--trace", "--summary", path, status=1))["error"]
+        self.assertNotIn("value", summary["expected"])
+        plain = json.loads(invoke(path, status=1))["error"]
+        self.assertNotIn("address", plain["actual"])
+        self.assertNotIn("value", plain["actual"])
+
+    def test_candidate_hidden_and_missing(self):
+        src = {"column": binary([0, 1, 2], validity="01")}
+        good = {**src, "candidate": {"column": binary([0, 1, 1], data="01", validity="01")}}
+        shorter = {**src, "candidate": {"column": binary([0, 1])}}
+        longer = {**src, "candidate": {"chunks": [src["column"], binary([0, 0], validity="00")]}}
+        positive, trunc, extra = batch([good, shorter, longer])
+        self.assertEqual(positive, {"ok": True, "matches": True, "length": 2, "null_count": 1})
+        self.assertEqual(trunc["error"]["row"], 1)
+        self.assertEqual(trunc["error"]["expected"], {"present": True, "null": True})
+        self.assertEqual(trunc["error"]["actual"], {"present": False})
+        self.assertEqual(extra["error"]["row"], 2)
+        self.assertEqual(extra["error"]["expected"], {"present": False})
+        self.assertEqual(extra["error"]["actual"], {"present": True, "null": True})
+
+    def test_candidate_rejections(self):
+        source = {"column": binary([0, 1])}
+        cases = [
+            {**source, "candidate": c}
+            for c in (
+                {"column": binary([0, 1], width=8)},
+                {"chunks": [binary([0, 3])]},
+                {**source, "slices": []},
+                {"candidate": source},
+                None,
+            )
+        ]
+        results = batch(cases)
+        self.assertEqual(results[0]["error"]["code"], "layout_mismatch")
+        self.assertEqual(results[1]["error"]["path"], "candidate.chunks[0]")
+        for r in results[2:]:
+            self.assertEqual(r["error"]["code"], "input")
+
     def test_all_byte_bitmaps(self):
-        inputs = [{"column": {"type": "bool", "data": "a5", "length": 8, "validity": f"{b:02x}"}}
-                  for b in range(256)]
+        inputs = [
+            {"column": {"type": "bool", "data": "a5", "length": 8, "validity": f"{b:02x}"}}
+            for b in range(256)
+        ]
         for b, result in enumerate(batch(inputs)):
-            self.assertEqual(result["null_count"], 8 - bin(b).count("1"))
-            expected = [bool(0xa5 & (1 << i)) if b & (1 << i) else None for i in range(8)]
+            expected = [bool(0xA5 & (1 << i)) if b & (1 << i) else None for i in range(8)]
+            self.assertEqual(result["null_count"], expected.count(None))
             self.assertEqual(json.dumps(result["values"]), json.dumps(expected))
 
 

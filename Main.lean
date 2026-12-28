@@ -1,6 +1,6 @@
 import Arrow.Snapshot
 
-private def usage := "Usage: arrow-slice [--summary] [--trace] [FILE|-]\n       arrow-slice [--summary] [--trace] --jsonl\n\nRead one buffer snapshot from a file or stdin. --jsonl reads one snapshot per line\nfrom stdin and reports failures per line. --summary omits materialized values.\n--trace explains each output slot's physical addresses. See docs/protocol.md."
+private def usage := "Usage: arrow-slice [--summary] [--trace] [FILE|-]\n       arrow-slice [--summary] [--trace] --jsonl\n\nRead one snapshot from a file or stdin. Add a candidate to compare rows.\n--jsonl reads one snapshot per line\nfrom stdin and reports failures per line. --summary omits materialized values.\n--trace explains each output slot's physical addresses. See docs/protocol.md."
 
 private def process (text : String) (summary trace : Bool) : IO Bool := do
   let (ok, response) := Arrow.Snapshot.run text summary trace

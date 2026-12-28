@@ -54,6 +54,22 @@ rows also preserves every sliced output and its null count.
 can omit empty descriptors. Differential tests compare the nonempty native
 chunk addresses and reconstruct the original chunk numbering for the trace.
 
+## Checking an independent output
+
+[Compare](../Arrow/Compare.lean) implements a recursive equality test for cells
+and a first-difference scan over decoded rows. `Chunked.compareSlice_iff`
+establishes that returning no difference is equivalent to exact equality
+between the selected logical source rows and the candidate's logical column.
+`Chunked.compareSlice_witness` proves that a reported index yields the two
+stated, unequal rows and that the logical prefixes of that length agree.
+A missing row is `none`. A present null is `some .null`. Repartitioning,
+padding and bytes under a null can change without changing any logical row.
+
+The CLI separately checks compatible layouts when both inputs have at least
+one descriptor. The file adapter also requires matching Arrow types. These
+transport checks and the presentation of trace addresses are tested. The
+witness theorem concerns the row index, logical values and earlier prefixes.
+
 ## Specification to source
 
 | Rule | Lean implementation and theorem |

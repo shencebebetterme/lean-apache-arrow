@@ -28,6 +28,7 @@ Hex encoding is case-insensitive on input and lowercase on output. There is no
 | --- | --- |
 | `column` | A single array descriptor. Supply exactly one of `column` and `chunks`. |
 | `chunks` | Ordered array of descriptors of the same physical layout. An empty sequence and empty chunks are allowed. |
+| `candidate` | Optional object containing exactly one of `column` and `chunks`. Its rows are compared with the selected source rows. |
 | `slices` | Optional sequence of `[start, count]` pairs, applied in order. Starts beyond the end return an empty view at the end. Excess counts are trimmed. Omission means no slices. |
 | `type` | Required on each descriptor. See the layouts below. |
 | `length` | Required number of slots in this view. |
@@ -60,7 +61,7 @@ declared view and every declared child** before taking any requested slices.
 
 ## Output
 
-A valid result has `ok`, `offset`, `length`, `null_count` and `values`.
+In single-input mode a valid result has `ok`, `offset`, `length`, `null_count` and `values`.
 `--summary` omits `values` and counts only the top-level validity bits after
 validation. `--trace` adds one entry per selected row. Byte intervals and
 child intervals are half-open. `validity_bit` is `[byte, bit]` or null for an
@@ -74,11 +75,30 @@ batch numbering even if PyArrow elides them. Trace entries include the original
 zero-based `chunk` number. The adapter compares native addresses for nonempty
 output chunks where addresses are observable.
 
+## Checking a candidate
+
+[wrong-mask.json](../examples/wrong-mask.json) provides a complete example.
+Both the source and the candidate are validated. Their layouts must match when
+both have descriptors. Logical row equality determines the result. Independent
+materialization, padding, masked bytes and chunk boundaries may differ.
+
+A successful comparison returns `ok` and `matches` set to true plus `length`
+and `null_count`. A failed comparison includes a zero-based `error.row`
+and `expected` and `actual` entries. A missing row has `present` set to false.
+A present null has `present` and `null` set to true. By default no payloads
+are displayed. Use `--trace` for the row addresses and the mismatching values,
+or `--trace --summary` for addresses without payloads. Candidate mode always
+decodes and compares the logical results, even under `--summary`.
+
+## Failure diagnostics
+
 An invalid result has `ok: false` and `error` with a stable `code`, diagnostic
 `message` and, for layout failures, a `path` such as `column.child`.
 
 | Code | Reason |
 | --- | --- |
+| `layout_mismatch` | The candidate layout differs from the source layout. |
+| `row_mismatch` | The first output row with unequal contents or presence. |
 | `input` | JSON, fields or hex encoding are invalid for the snapshot schema. |
 | `short_validity`, `short_bits`, `short_values`, `short_offsets` | Insufficient bytes for a declared bitmap or values/offsets buffer. |
 | `negative_offset` | A signed offset has its sign bit set. |
@@ -105,6 +125,12 @@ Strings and large strings use their physical binary layout. Unsupported types
 fail explicitly. The adapter calls PyArrow's full validation and then uses
 the original buffers for a snapshot. Formatted output compares the resulting
 view with PyArrow's metadata and values unless `--summary` is requested.
+
+Use `--candidate FILE` to compare with the entire matching column of a second
+file, even when the source is a single batch. `--candidate-column NAME` can
+select a renamed output. Matching Arrow types are required. In this mode,
+PyArrow independently verifies the comparison result and the first
+difference. A row mismatch returns exit status 1.
 
 Saving a reproducer is opt-in with `--save path.json`. The file is created
 exclusively with owner-only permissions on POSIX. Its contents include the

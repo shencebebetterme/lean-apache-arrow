@@ -18,6 +18,8 @@ import Lean
 #print axioms Arrow.Chunked.slice_correct
 #print axioms Arrow.Chunked.same_storage
 #print axioms Arrow.Chunked.rechunk_invariant
+#print axioms Arrow.Chunked.compareSlice_iff
+#print axioms Arrow.Chunked.compareSlice_witness
 
 open Lean in
 run_cmd do

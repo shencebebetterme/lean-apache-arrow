@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import struct
@@ -138,8 +139,9 @@ def project(array: pa.ChunkedArray, selected: range) -> list[pa.Array]:
     return result
 
 
-def expected_chunks(array: pa.ChunkedArray, steps: list[tuple[int, int]], *,
-                    summary=False, trace=False) -> dict:
+def expected_chunks(
+    array: pa.ChunkedArray, steps: list[tuple[int, int]], *, summary=False, trace=False
+) -> dict:
     # PyArrow may drop empty descriptors, so compare only non-empty native chunks.
     def visible(chunks):
         return [(chunk.offset, len(chunk), buffer_ids(chunk)) for chunk in chunks if len(chunk)]
@@ -148,12 +150,15 @@ def expected_chunks(array: pa.ChunkedArray, steps: list[tuple[int, int]], *,
     native = array
     for start, count in steps:
         native = native.slice(start, count)
-        selected = selected[start:start + count]
+        selected = selected[start : start + count]
         if visible(native.chunks) != visible(project(array, selected)):
             raise ValueError("native ChunkedArray slice changed nonempty physical chunks")
     parts = project(array, selected)
     reference = {
-        "ok": True, "offset": selected.start, "length": len(native), "null_count": native.null_count,
+        "ok": True,
+        "offset": selected.start,
+        "length": len(native),
+        "null_count": native.null_count,
         "chunks": [[chunk.offset, len(chunk)] for chunk in parts],
     }
     if not summary:
@@ -169,9 +174,11 @@ def compare(reference: dict, actual: dict) -> None:
     if not actual.get("ok"):
         raise ValueError(f"Lean rejected the snapshot: {actual.get('error')}")
     for key in reference.keys() | actual.keys():
-        if key not in reference or key not in actual or json.dumps(
-            reference[key], sort_keys=True
-        ) != json.dumps(actual[key], sort_keys=True):
+        if (
+            key not in reference
+            or key not in actual
+            or json.dumps(reference[key], sort_keys=True) != json.dumps(actual[key], sort_keys=True)
+        ):
             raise ValueError(f"PyArrow and Lean disagree on {key}")
 
 
@@ -189,15 +196,25 @@ def run(snapshot_data: dict, *, summary=False, trace=False) -> dict:
     return json.loads(process.stdout)
 
 
-def check_array(array: pa.Array | pa.ChunkedArray, steps: list[tuple[int, int]], *, summary=False, trace=False,
-                save: Path | None = None) -> dict:
-    data = snapshot(array, steps)
+def save_snapshot(data: dict, save: Path | None) -> None:
     if save is not None:
         # Save only by explicit request. Snapshots include out-of-view and masked bytes.
         fd = os.open(save, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             json.dump(data, out, indent=2)
             out.write("\n")
+
+
+def check_array(
+    array: pa.Array | pa.ChunkedArray,
+    steps: list[tuple[int, int]],
+    *,
+    summary=False,
+    trace=False,
+    save: Path | None = None,
+) -> dict:
+    data = snapshot(array, steps)
+    save_snapshot(data, save)
     result = run(data, summary=summary, trace=trace)
     if isinstance(array, pa.ChunkedArray):
         compare(expected_chunks(array, steps, summary=summary, trace=trace), result)
@@ -219,8 +236,62 @@ def check_array(array: pa.Array | pa.ChunkedArray, steps: list[tuple[int, int]],
     }
 
 
-def select(source: pa.NativeFile, name: str, index: int | None,
-           batch_size: int) -> pa.Array | pa.ChunkedArray:
+def check_candidate(
+    array: pa.Array | pa.ChunkedArray,
+    steps: list[tuple[int, int]],
+    candidate: pa.ChunkedArray,
+    *,
+    summary=False,
+    trace=False,
+    save: Path | None = None,
+) -> dict:
+    """Check an independently produced column. Chunk boundaries may change."""
+    if array.type != candidate.type:
+        raise ValueError(f"incompatible Arrow types {array.type} and {candidate.type}")
+    data = snapshot(array, steps)
+    data["candidate"] = {"chunks": snapshot(candidate, [])["chunks"]}
+    save_snapshot(data, save)
+    result = run(data, summary=summary, trace=trace)
+    if isinstance(array, pa.ChunkedArray):
+        reference = expected_chunks(array, steps)["values"]
+    else:
+        reference = normalized(sliced(array, steps).to_pylist())
+    observed = normalized(candidate.to_pylist())
+    pairs = itertools.zip_longest(reference, observed, fillvalue=object())
+    mismatch = next((i for i, (x, y) in enumerate(pairs) if x != y), None)
+    if mismatch is None:
+        compare(
+            {"ok": True, "matches": True, "length": len(candidate), "null_count": candidate.null_count},
+            result,
+        )
+    else:
+        error = result.get("error", {})
+        if result.get("ok") or error.get("code") != "row_mismatch" or error.get("row") != mismatch:
+            raise ValueError("PyArrow and Lean disagree on the first mismatched row")
+        for key, rows in (("expected", reference), ("actual", observed)):
+            meta = error[key]
+            if meta["present"] != (mismatch < len(rows)):
+                raise ValueError(f"PyArrow and Lean disagree on {key} row presence")
+            if mismatch < len(rows):
+                if meta["null"] != (rows[mismatch] is None):
+                    raise ValueError(f"PyArrow and Lean disagree on {key} row validity")
+                if trace and not summary and meta["value"] != rows[mismatch]:
+                    raise ValueError(f"PyArrow and Lean disagree on {key} row contents")
+    return {
+        "ok": result["ok"],
+        "pyarrow": pa.__version__,
+        "type": str(array.type),
+        "input_rows": len(array),
+        "candidate_rows": len(candidate),
+        "slices": steps,
+        "compared": "candidate_values",
+        "lean": result,
+    }
+
+
+def select(
+    source: pa.NativeFile, name: str, index: int | None, batch_size: int
+) -> pa.Array | pa.ChunkedArray:
     """Read one record batch, or keep every selected batch as a separate chunk."""
     magic = source.read_at(6, 0)
     if magic.startswith(b"PAR1"):
@@ -238,7 +309,7 @@ def select(source: pa.NativeFile, name: str, index: int | None,
         batches = (reader.get_batch(i) for i in range(reader.num_record_batches))
         schema = reader.schema
     elif magic.startswith(b"FEA1"):
-        import pyarrow.feather as feather
+        from pyarrow import feather
 
         table = feather.read_table(source, columns=[name])
         batches = table.to_batches(max_chunksize=batch_size)
@@ -277,25 +348,57 @@ def main() -> int:
     parser.add_argument("--column", required=True, help="top-level column name")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--batch", type=nonnegative, default=0, help="zero-based batch index")
-    group.add_argument("--all-batches", action="store_true",
-                       help="load the entire column and slice across batch boundaries")
+    group.add_argument(
+        "--all-batches",
+        action="store_true",
+        help="load the entire column and slice across batch boundaries",
+    )
     parser.add_argument("--batch-size", type=nonnegative, default=65536, help="Parquet or Feather v1")
-    parser.add_argument("--slice", dest="steps", action="append", type=pair, default=[],
-                        metavar="START:COUNT", help="relative to the previous slice, repeatable")
-    parser.add_argument("--summary", action="store_true", help="compare metadata only")
-    parser.add_argument("--trace", action="store_true", help="compare physical row addresses too")
+    parser.add_argument(
+        "--slice",
+        dest="steps",
+        action="append",
+        type=pair,
+        default=[],
+        metavar="START:COUNT",
+        help="relative to the previous slice, repeatable",
+    )
+    parser.add_argument(
+        "--candidate", type=Path, help="compare with the entire named column in a second file"
+    )
+    parser.add_argument("--candidate-column", help="override the column name for the second file")
+    parser.add_argument(
+        "--summary", action="store_true", help="omit values, candidate comparisons still read both sides"
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="check physical addresses or reveal details of the first mismatch",
+    )
     parser.add_argument("--save", type=Path, help="save ALL raw buffers to a new private snapshot file")
     args = parser.parse_args()
     if not EXE.is_file():
         parser.error("run lake build in lean-arrow first")
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
+    if args.candidate_column is not None and args.candidate is None:
+        parser.error("--candidate-column requires --candidate")
     try:
         with pa.memory_map(str(args.file), "r") as source:
             array = select(source, args.column, None if args.all_batches else args.batch, args.batch_size)
-            report = check_array(array, args.steps, summary=args.summary, trace=args.trace, save=args.save)
+            if args.candidate is None:
+                report = check_array(
+                    array, args.steps, summary=args.summary, trace=args.trace, save=args.save
+                )
+            else:
+                with pa.memory_map(str(args.candidate), "r") as target:
+                    name = args.column if args.candidate_column is None else args.candidate_column
+                    candidate = select(target, name, None, args.batch_size)
+                    report = check_candidate(
+                        array, args.steps, candidate, summary=args.summary, trace=args.trace, save=args.save
+                    )
         print(json.dumps(report, separators=(",", ":")))
-        return 0
+        return 0 if report["ok"] else 1
     except (ValueError, OSError, KeyError, IndexError, OverflowError, TypeError) as exc:
         print(f"audit: {exc}", file=sys.stderr)
         return 1

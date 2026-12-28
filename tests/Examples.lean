@@ -26,3 +26,18 @@ private def nested : Column :=
 
 example : nested.validate ⟨0, 1⟩ = none := by decide
 example : nested.row 0 = .list [.null, .binary []] := by rfl
+
+-- The candidate has the right length but replaces the null with valid empty bytes.
+private def expected : Checked :=
+  ⟨⟨.binary s ⟨#[65, 99, 99]⟩, ⟨7, 3⟩⟩, (Column.validate_iff _ _).mp (by decide)⟩
+
+private def candidate : Checked :=
+  ⟨⟨.binary ⟨none, .i32, ⟨#[0,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0]⟩⟩ ⟨#[65]⟩, ⟨0, 3⟩⟩,
+   (Column.validate_iff _ _).mp (by decide)⟩
+
+example : (Chunked.mk [expected]).compareSlice [] ⟨[candidate]⟩ =
+    some ⟨1, some .null, some (.binary [])⟩ := by rfl
+
+-- The same data split into two descriptors passes value comparison.
+example : (Chunked.mk [expected]).compareSlice []
+    ⟨[expected.slice [⟨0, 1⟩], expected.slice [⟨1, 2⟩]]⟩ = none := by rfl

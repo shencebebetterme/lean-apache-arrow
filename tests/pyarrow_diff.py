@@ -13,8 +13,8 @@ import tempfile
 from pathlib import Path
 
 import pyarrow as pa
-import pyarrow.feather as feather
 import pyarrow.parquet as pq
+from pyarrow import feather
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import audit
@@ -28,9 +28,13 @@ def masked_binary(large=False):
     fmt = "q" if large else "i"
     offsets = [2, 3, 3, 6, 7, 9, 11, 11, 12, 15, 15, 16, 18, 18, 18, 18, 18]
     return pa.Array.from_buffers(
-        pa.large_binary() if large else pa.binary(), 16,
-        [pa.py_buffer(b"\xfb\xfe"), pa.py_buffer(struct.pack("<17" + fmt, *offsets)),
-         pa.py_buffer(b"**a???bcdEFg###hij_padding")],
+        pa.large_binary() if large else pa.binary(),
+        16,
+        [
+            pa.py_buffer(b"\xfb\xfe"),
+            pa.py_buffer(struct.pack("<17" + fmt, *offsets)),
+            pa.py_buffer(b"**a???bcdEFg###hij_padding"),
+        ],
     )
 
 
@@ -39,20 +43,36 @@ def masked_list(large=False):
     ty = pa.large_list(child.type) if large else pa.list_(child.type)
     fmt = "q" if large else "i"
     return pa.Array.from_buffers(
-        ty, 16,
-        [pa.py_buffer(b"\xf3\xd7"), pa.py_buffer(struct.pack(
-            "<17" + fmt, 0, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 12, 13, 13, 13, 14, 14
-        ))],
+        ty,
+        16,
+        [
+            pa.py_buffer(b"\xf3\xd7"),
+            pa.py_buffer(struct.pack("<17" + fmt, 0, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 12, 13, 13, 13, 14, 14)),
+        ],
         children=[child],
     )
 
 
 def data_types():
     return [
-        pa.int8(), pa.int16(), pa.int32(), pa.int64(), pa.uint8(), pa.uint16(), pa.uint32(),
-        pa.uint64(), pa.bool_(), pa.binary(), pa.large_binary(), pa.string(), pa.large_string(),
-        pa.list_(pa.binary()), pa.large_list(pa.string()), pa.list_(pa.bool_()),
-        pa.list_(pa.large_list(pa.uint64())), pa.large_list(pa.list_(pa.large_binary())),
+        pa.int8(),
+        pa.int16(),
+        pa.int32(),
+        pa.int64(),
+        pa.uint8(),
+        pa.uint16(),
+        pa.uint32(),
+        pa.uint64(),
+        pa.bool_(),
+        pa.binary(),
+        pa.large_binary(),
+        pa.string(),
+        pa.large_string(),
+        pa.list_(pa.binary()),
+        pa.large_list(pa.string()),
+        pa.list_(pa.bool_()),
+        pa.list_(pa.large_list(pa.uint64())),
+        pa.large_list(pa.list_(pa.large_binary())),
     ]
 
 
@@ -91,8 +111,7 @@ def corpus():
                 yield array, [(0, length)]
                 yield array, [(length + 1, length + 1)]
                 for depth in (1, 2, 3, 5):
-                    steps = [(rng.randrange(length + 3), rng.randrange(length + 4))
-                             for _ in range(depth)]
+                    steps = [(rng.randrange(length + 3), rng.randrange(length + 4)) for _ in range(depth)]
                     yield array, steps
 
 
@@ -108,10 +127,12 @@ def chunked_corpus():
         yield pa.chunked_array([], type=ty), [(0, 0)]
         for n in (0, 1, 7, 8, 16, 31):
             # Independent buffers, including a chunk with zero length.
-            chunks = pa.chunked_array([
-                pa.array([value(rng, ty) for _ in range(size + i)], type=ty).slice(i)
-                for i, size in enumerate((n, 0, n + 1, 1, max(0, n - 1)))
-            ])
+            chunks = pa.chunked_array(
+                [
+                    pa.array([value(rng, ty) for _ in range(size + i)], type=ty).slice(i)
+                    for i, size in enumerate((n, 0, n + 1, 1, max(0, n - 1)))
+                ]
+            )
             yield chunks, []
             yield chunks, [(n, n + 2)]
             yield chunks, [(max(0, n - 1), n * 2 + 1), (1, n + 1)]
@@ -137,14 +158,18 @@ def differential(*, chunked=False):
             comparisons += len(steps)
             logical = array.to_pylist()
             for start, n in steps:
-                logical = logical[start:start+n]
+                logical = logical[start : start + n]
             if audit.normalized(logical) != reference["values"]:
                 raise AssertionError("native PyArrow slice disagrees with Python list slicing")
             references.append(reference)
             rows += reference["length"]
         process = subprocess.run(
-            [audit.EXE, "--jsonl", "--trace"], text=True, capture_output=True, timeout=90,
-            input="\n".join(source) + "\n", check=True,
+            [audit.EXE, "--jsonl", "--trace"],
+            text=True,
+            capture_output=True,
+            timeout=90,
+            input="\n".join(source) + "\n",
+            check=True,
         )
         responses = process.stdout.splitlines()
         if len(responses) != len(references):
@@ -156,8 +181,66 @@ def differential(*, chunked=False):
                 raise AssertionError(f"case {count} failed: {src}\n{reference}\n{response}") from exc
             count += 1
     kind = "ChunkedArray" if chunked else "Array"
-    print(f"PyArrow {pa.__version__} {kind} | seed {SEED + int(chunked)} | {len(types)} types | "
-          f"{count} cases | {rows} output rows | {comparisons} native buffer identity checks")
+    print(
+        f"PyArrow {pa.__version__} {kind} | seed {SEED + int(chunked)} | {len(types)} types | "
+        f"{count} cases | {rows} output rows | {comparisons} native buffer identity checks"
+    )
+
+
+def candidate_tests():
+    """Correct rechunked results, one mutation at every position, all truncations and an extra null."""
+    rng = random.Random(SEED + 2)
+    arrays = [pa.array([value(rng, ty) for _ in range(16)], type=ty) for ty in data_types()]
+    arrays += [masked_binary(), masked_binary(True), masked_list(), masked_list(True)]
+    count = 0
+    steps = [(1, 14), (1, 12)]
+    for array in arrays:
+        source = pa.chunked_array([array.slice(0, 5), array.slice(5, 0), array.slice(5, 11)])
+        spec = audit.snapshot(source, steps)
+        rows = source.slice(1, 14).slice(1, 12).to_pylist()
+        variants = [(None, rows), (len(rows), rows + [None])]
+        for i, old in enumerate(rows):
+            new = None if old is not None else value(rng, array.type, nullable=False)
+            variants.extend([(i, rows[:i]), (i, rows[:i] + [new] + rows[i + 1 :])])
+        cases = []
+        for idx, other in variants:
+            candidate = pa.array(other, type=array.type)
+            chunks = pa.chunked_array([candidate.slice(0, 4), candidate.slice(4)])
+            if chunks.equals(source.slice(2, 12)) != (idx is None):
+                raise AssertionError("invalid candidate corpus")
+            cases.append(
+                json.dumps({**spec, "candidate": {"chunks": audit.snapshot(chunks, [])["chunks"]}})
+            )
+        proc = subprocess.run(
+            [audit.EXE, "--jsonl", "--trace"],
+            text=True,
+            capture_output=True,
+            timeout=60,
+            input="\n".join(cases) + "\n",
+            check=True,
+        )
+        responses = proc.stdout.splitlines()
+        if len(responses) != len(variants):
+            raise AssertionError("missing comparison response")
+        for (idx, other), response in zip(variants, responses):
+            result = json.loads(response)
+            if idx is None:
+                audit.compare(
+                    {"ok": True, "matches": True, "length": len(rows), "null_count": rows.count(None)},
+                    result,
+                )
+            else:
+                error = result["error"]
+                if error["code"] != "row_mismatch" or error["row"] != idx:
+                    raise AssertionError(f"unexpected mismatch report {response}")
+                for field, values in (("expected", rows), ("actual", other)):
+                    entry = error[field]
+                    if entry["present"] != (idx < len(values)):
+                        raise AssertionError(f"missing row misreported {response}")
+                    if idx < len(values) and entry["value"] != audit.normalized(values[idx]):
+                        raise AssertionError(f"wrong witness value {response}")
+            count += 1
+    print(f"{count} comparisons of rechunked, mutated, truncated and extended outputs")
 
 
 def file_tests():
@@ -190,24 +273,72 @@ def file_tests():
                     count += 1
         print(f"{count} IPC file / stream / Feather v2 / Parquet batch and column checks")
         snap = root / "saved.json"
-        args = [sys.executable, audit.ROOT / "scripts" / "audit.py", root / "test.arrow",
-                "--column", "event", "--slice", "6:5", "--slice", "1:3", "--save", snap]
+        args = [
+            sys.executable,
+            audit.ROOT / "scripts" / "audit.py",
+            root / "test.arrow",
+            "--column",
+            "event",
+            "--slice",
+            "6:5",
+            "--slice",
+            "1:3",
+            "--save",
+            snap,
+        ]
         proc = subprocess.run(args, check=True, text=True, capture_output=True, timeout=30)
         if json.loads(proc.stdout)["lean"]["values"] != ["41", None, ""]:
             raise AssertionError("unexpected file audit result")
         if not audit.run(json.loads(snap.read_text()))["ok"]:
             raise AssertionError("saved snapshot did not replay")
-        if subprocess.run(args, capture_output=True, timeout=30).returncode != 1:
+        if subprocess.run(args, check=False, capture_output=True, timeout=30).returncode != 1:
             raise AssertionError("existing snapshot must not be overwritten")
         whole = args[:5] + ["--all-batches", "--slice", "10:3", "--summary"]
         proc = subprocess.run(whole, check=True, text=True, capture_output=True, timeout=30)
         if json.loads(proc.stdout)["lean"]["chunks"] != [[10, 1], [0, 2]]:
             raise AssertionError("whole-column query did not preserve chunk boundaries")
+        demo, good, bad = (root / n for n in ("source.arrow", "good.parquet", "bad.parquet"))
+        subprocess.run(
+            [
+                sys.executable,
+                audit.ROOT / "scripts" / "make_demo.py",
+                demo,
+                "--correct",
+                good,
+                "--wrong-mask",
+                bad,
+            ],
+            check=True,
+            timeout=30,
+        )
+        compare = [
+            sys.executable,
+            audit.ROOT / "scripts" / "audit.py",
+            demo,
+            "--column",
+            "event",
+            "--slice",
+            "7:3",
+            "--trace",
+            "--candidate",
+        ]
+        proc = subprocess.run(compare + [good], capture_output=True, text=True, timeout=30, check=True)
+        if not json.loads(proc.stdout)["lean"]["matches"]:
+            raise AssertionError("correct IPC-to-Parquet slice rejected")
+        proc = subprocess.run(compare + [bad], check=False, capture_output=True, text=True, timeout=30)
+        if proc.returncode != 1 or json.loads(proc.stdout)["lean"]["error"]["row"] != 1:
+            raise AssertionError("failed to identify incorrect IPC-to-Parquet mask")
 
 
 def explicit_rejections():
-    for ty in (pa.float64(), pa.dictionary(pa.int8(), pa.string()), pa.binary(4),
-               pa.list_(pa.int32(), 2), pa.list_view(pa.uint8()), pa.struct([("x", pa.int32())])):
+    for ty in (
+        pa.float64(),
+        pa.dictionary(pa.int8(), pa.string()),
+        pa.binary(4),
+        pa.list_(pa.int32(), 2),
+        pa.list_view(pa.uint8()),
+        pa.struct([("x", pa.int32())]),
+    ):
         try:
             audit.layout(ty)
         except ValueError:
@@ -219,4 +350,5 @@ if __name__ == "__main__":
     explicit_rejections()
     differential()
     differential(chunked=True)
+    candidate_tests()
     file_tests()

@@ -29,6 +29,21 @@ Reading the first three bits of the original bitmap would mark all three rows
 valid. Treating repeated offsets as null would discard the last row. The reader
 computes validity and length separately.
 
+**Try a failing producer.** [This snapshot](examples/wrong-mask.json) includes
+an independently encoded candidate with the right length and a deliberately
+incorrect validity mask. The checker finds the first mismatch at result row
+1. The source row at physical index 8 is null. The candidate row at index 1
+is a valid empty value. The [witness theorem](Arrow/Compare.lean) also proves
+that every earlier row matches.
+
+```sh
+lake exe arrow-slice --trace examples/wrong-mask.json
+# expected exit 1 with row_mismatch, expected.value = null, actual.value = ""
+```
+
+More fixtures cover aggregate queries, nested children, cross-batch selection
+and incorrectly ordered offsets.
+
 ```sh
 lake exe arrow-slice --summary examples/binary.json
 # {"length":3,"null_count":1,"offset":7,"ok":true}
@@ -59,14 +74,30 @@ migration, or to isolate a failing batch.
 lake build
 python3 -m venv .venv
 .venv/bin/python -m pip install --only-binary=:all: -r requirements-pyarrow.txt
-.venv/bin/python scripts/make_demo.py demo.arrow
+.venv/bin/python scripts/make_demo.py demo.arrow --correct correct.parquet --wrong-mask wrong-mask.parquet
 .venv/bin/python scripts/audit.py demo.arrow --column event --slice 6:5 --slice 1:3 --trace
 .venv/bin/python scripts/audit.py demo.arrow --batch 1 --column tokens --summary
 .venv/bin/python scripts/audit.py demo.arrow --all-batches --column event --slice 9:5 --trace
 ```
 
-By default the adapter selects the first record batch. Use `--all-batches`
-on bounded files to check a global slice across the entire column.
+### Compare a pipeline's output with its input
+
+Pass the result of your own reader or conversion job to `--candidate`.
+The checker compares the entire candidate column to the requested source slice.
+The demo creates two Parquet files, each with two row groups. Both have the
+same three rows by count. Only one preserves the null.
+
+```sh
+.venv/bin/python scripts/audit.py demo.arrow --column event --slice 7:3 --candidate correct.parquet
+# exit 0 with matches = true
+.venv/bin/python scripts/audit.py demo.arrow --column event --slice 7:3 --candidate wrong-mask.parquet --trace
+# expected exit 1 at row 1
+```
+
+By default the adapter selects the first source record batch. Use `--all-batches`
+on bounded files to check a global slice across the entire source column.
+Candidate mode always compares row values. It permits different chunk boundaries,
+offsets, and hidden data under nulls.
 
 Use `--save case.json` to save a reproducer for `arrow-slice`.
 **Snapshots contain complete raw buffers, including masked bytes and rows outside
@@ -80,9 +111,10 @@ operation inside the model changes metadata alone.
 | [Layout checker](Arrow/Segments.lean) | A linear adjacency scan is equivalent to requiring every visible offset pair to be ordered, in range and nonnegative, with sufficient buffer coverage. |
 | [End-to-end theorem](Arrow/View.lean) | Once a view passes, every chain of slices keeps the same column, has in-bounds recursive accesses, and decodes to logical `drop` and `take`. |
 | [Cross-batch slicing](Arrow/Chunked.lean) | A global slice over separate buffers gives the same rows and null count after any change of chunk boundaries that preserves the input rows. |
+| [Producer comparison](Arrow/Compare.lean) | A match is equivalent to equality of all logical rows. A mismatch identifies the earliest difference, distinguishing a missing row from a present null. |
 | [Missing data](Arrow/View.lean) | Replacing the bytes of a null binary slot alone cannot change the output of any slice. |
 | [Summary query](Arrow/NullCount.lean) | Counting unset validity bits gives exactly the null count of the logical result without decoding payload values. |
-| [Native differential tests](tests/pyarrow_diff.py) | PyArrow 27.0.0 matched on 3,312 Array and 1,746 ChunkedArray cases across 20 types, 31,056 output rows, 7,002 slice steps and 36 file/batch/column checks. |
+| [Native differential tests](tests/pyarrow_diff.py) | PyArrow 27.0.0 matched on 3,312 Array and 1,746 ChunkedArray cases across 20 types, 31,056 output rows, 7,002 slice steps, 572 candidate comparisons and 36 file/batch/column checks. |
 
 Supported layouts are Boolean, signed and unsigned 8/16/32/64-bit integers,
 Binary, LargeBinary, List and LargeList at arbitrary nesting depth in Lean.
@@ -96,7 +128,7 @@ the PyArrow implementation and a full Arrow conformance audit are outside the pr
 ```sh
 scripts/check.sh             # build, examples, axiom audit, kernel replay, CLI regressions
 scripts/check.sh --pyarrow   # also compare with PyArrow after the optional install above
-python3 scripts/replay.py   # replay exported theorem roots independently with Nanoda
+python3 scripts/replay.py    # replay exported theorem roots independently with Nanoda
 ```
 
 The default checks need Bash, Elan and Python 3 with its standard library.

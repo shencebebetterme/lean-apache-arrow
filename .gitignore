@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 /demo.arrow
 /case.json
+/correct.parquet
+/wrong-mask.parquet
