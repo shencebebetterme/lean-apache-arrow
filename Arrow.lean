@@ -1,3 +1,3 @@
-import Arrow.Diff
+import Arrow.Replay
 
 /-! Arrow buffer layout checks and correctness of zero-copy slice plans. -/

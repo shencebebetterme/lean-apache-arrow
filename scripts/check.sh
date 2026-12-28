@@ -19,6 +19,7 @@ lake env lean -DwarningAsError=true tests/Examples.lean
 lake env lean -DwarningAsError=true tests/Audit.lean
 lake env leanchecker --verbose Arrow
 "$PYTHON" tests/test_cli.py
+"$PYTHON" tests/test_certificates.py
 
 if (( pyarrow )); then
     "$PYTHON" tests/pyarrow_diff.py

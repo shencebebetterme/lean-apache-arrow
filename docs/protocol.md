@@ -200,6 +200,48 @@ Exit status is 0 for success, 1 for rejected single snapshots and 2 for bad
 command usage or file errors. JSONL reports each rejection inline and exits
 0 after a successful read to EOF.
 
+## Comparison certificates
+
+For a local regression fixture with a candidate, run
+`python3 scripts/certify.py case.json --output release-check` after `lake build`.
+The script checks the same input bytes twice, once through the JSON diff API
+and once through `arrow-slice --emit-lean`. It compiles the proof in a fresh
+temporary directory, runs `leanchecker`, checks that all five theorem names
+occur in the export and replays the export with Nanoda. The script writes
+`Proof.lean` and `report.json` only after successful replay. Omit `--output`
+to print just the checked report. The report includes SHA-256 digests of
+the input JSON and generated proof, plus the full row list.
+
+| Exit | `scripts/certify.py` | `arrow-slice --emit-lean` |
+| --- | --- | --- |
+| 0 | Verified equality | Equality proof source on stdout |
+| 1 | Verified inequality | Inequality proof source on stdout |
+| 2 | Invalid input, tool error or proof unavailable | Invalid input or command error |
+
+`--emit-lean` takes a single file or stdin. It is incompatible with `--jsonl`,
+`--diff-limit`, `--summary` and `--trace`. It only emits source. Run the script
+for checked results. `lake env lean release-check/Proof.lean` also checks
+the file against the current build. Only compile files from trusted sources.
+
+The [emitter](../Arrow/Certificate.lean) uses fixed constructors and numeric
+literals for all data. Each declared view replays `Column.validate_iff`.
+`ArrowCase.slice` proves storage preservation and the logical selection,
+`statistics` checks both lengths and both kinds of null counts, and `checked`
+computes every differing position. `positions` proves that at every index
+the two optional rows differ exactly when the index belongs to that list.
+`decision` gives logical equality or its negation. For dense signed and
+unsigned byte columns a [proved sequential reader](../Arrow/Replay.lean)
+keeps kernel evaluation linear in the number of bytes traversed per chunk.
+
+The proof starts at the literal decoded buffers. File readers, JSON parsing,
+the binding of those literals to the source file, and report serialization
+remain outside the theorem. Inspect the literals or regenerate the proof to
+compare with a retained snapshot. Both snapshots and proof sources contain
+**all bytes**, including masked values, padding and unselected rows.
+Use private storage. The script creates its output directory with mode 0700
+on POSIX. Work with bounded cases, since replay can use substantially more
+memory than running the CLI and large proofs may exceed Lean resource limits.
+
 ## Native adapter
 
 ```sh

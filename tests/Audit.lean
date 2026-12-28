@@ -37,6 +37,10 @@ import Lean
 #print axioms Arrow.Chunked.diffSlice_rows_length
 #print axioms Arrow.Chunked.diffSlice_count_bounds
 #print axioms Arrow.Chunked.diffSlice_rechunk
+#print axioms Arrow.Chunked.changedRows_eq
+#print axioms Arrow.Chunked.changedRows_empty_iff
+#print axioms Arrow.Replay.read_correct
+#print axioms Arrow.Replay.indices_eq
 
 open Lean in
 run_cmd do

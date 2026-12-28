@@ -200,6 +200,26 @@ theorem diffSlice_count_bounds (source : Chunked) (steps : Plan)
       (fun i => differs (steps.logical source.logical)[i]? candidate.logical[i]?)
       (List.range (max (steps.logical source.logical).length candidate.logical.length))
 
+/-- All unequal row indices, computed with one lockstep traversal. Used for
+    concrete certificates where truncating the list could hide a change. -/
+def changedRows (source : Chunked) (steps : Plan) (candidate : Chunked) : List Nat :=
+  (source.diffSlice steps candidate (max (source.slice steps).length candidate.length)).rows
+
+theorem changedRows_eq (source : Chunked) (steps : Plan) (candidate : Chunked) :
+    source.changedRows steps candidate =
+      mismatchRows (steps.logical source.logical) candidate.logical := by
+  rw [changedRows, diffSlice_eq]
+  dsimp only
+  rw [slice_length, ← candidate.length_decode, candidate.decode_eq_logical]
+  apply List.take_of_length_le
+  unfold mismatchRows
+  exact Nat.le_trans (List.length_filter_le ..) (Nat.le_of_eq List.length_range)
+
+theorem changedRows_empty_iff (source : Chunked) (steps : Plan) (candidate : Chunked) :
+    source.changedRows steps candidate = [] ↔ steps.logical source.logical = candidate.logical := by
+  rw [← diffSlice_zero_iff source steps candidate 0, diffSlice_eq, changedRows_eq]
+  simp
+
 theorem diffSlice_rechunk {a b c d : Chunked} (source : a.logical = b.logical)
     (candidate : c.logical = d.logical) (steps : Plan) (limit : Nat) :
     a.diffSlice steps c limit = b.diffSlice steps d limit := by

@@ -114,6 +114,20 @@ assert report["lean"]["diff"] == {
 
 `--save case.json` 可导出离线复现样本。**样本包含完整原始缓冲区，包括 null 隐藏的内容和切片范围外的行，请勿直接分享真实业务数据。** 导出 JSON 和输出逻辑值会复制数据。形式化的零拷贝性质只针对切片步骤。
 
+## 为一次比较保存 Lean 证明
+
+可以用 `scripts/audit.py` 的 `--save case.json` 保存包含候选列的快照，再交给[证书工具](scripts/certify.py)。以下两个小样本只需要 Elan、固定版本的 Lean 和 Python 标准库。
+
+```sh
+lake build
+python3 scripts/certify.py examples/dictionary-recode.json --output matching
+# 预期返回 1，同时生成证明，差异恰好在第 2、3 行
+python3 scripts/certify.py examples/dictionary-stale.json --output changed
+lake env lean changed/Proof.lean
+```
+
+`ArrowCase.positions` 对任意行号给出差异的充要条件，`ArrowCase.decision` 证明两列逻辑值相等或不等。工具会用 Lean、`leanchecker` 和 Nanoda 检查这些结论。重放失败返回 2。证明从字面量缓冲区开始，重新核对视图合法性、切片、空值和完整差异集合。**证明文件保留原始数据**，包括 null 位遮住的字节和切片外的行。请使用新的私有目录保存。[接口和证明边界](docs/protocol.md#comparison-certificates)。
+
 ## 字典变化后，索引相同也能读出不同标签
 
 两批数据的索引都是 `[0, 1]`，字典依次为 `[A, B]` 和 `[B, A]`，实际标签为 `[A, B, B, A]`。若合并时沿用第一份字典并保留原索引，最后两行就会改变。[重编码定理](docs/proofs.md#dictionary-encoded-arrays)给出了保持解码结果的条件，允许增大索引位宽和合并重复字典项。

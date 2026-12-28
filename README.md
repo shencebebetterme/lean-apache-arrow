@@ -154,6 +154,27 @@ Use `--save case.json` to save a reproducer for `arrow-slice`.
 the slice.** Keep them private. The JSON transport copies bytes. Only the slice
 operation inside the model changes metadata alone.
 
+## Keep a proof of a comparison
+
+For a bounded regression case, save a comparison with `scripts/audit.py --save case.json`.
+The [certificate tool](scripts/certify.py) takes a snapshot and runs Lean,
+`leanchecker` and Nanoda. It also works on the small fixtures without PyArrow.
+
+```sh
+lake build
+python3 scripts/certify.py examples/dictionary-recode.json --output matching
+# Expected exit 1 with a proof that precisely positions 2 and 3 differ
+python3 scripts/certify.py examples/dictionary-stale.json --output changed
+lake env lean changed/Proof.lean
+```
+
+The generated theorem `ArrowCase.positions` characterizes the differing positions
+for **every** index. `ArrowCase.decision` proves whether all logical values agree.
+Both certificates start from literal column buffers and validate the views
+again. A replay failure exits 2. **Treat the certificate as raw data.** It includes
+masked bytes and rows outside the slice. Use a new private output directory.
+[Protocol and trust boundary](docs/protocol.md#comparison-certificates).
+
 ## When a category code changes meaning
 
 Two Arrow batches both store keys `[0, 1]`. The first dictionary is `[A, B]`

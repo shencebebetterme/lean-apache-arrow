@@ -1,0 +1,90 @@
+import Arrow
+
+/-!
+Render a standalone proof about two validated physical snapshots.
+No input strings or file names appear as syntax. All data become natural
+number literals. The proof starts at these buffers, not the JSON parser.
+-/
+
+namespace Arrow.Certificate
+
+private def bytes (b : ByteArray) : String :=
+  "⟨#[" ++ String.intercalate ", " (b.data.toList.map toString) ++ "]⟩"
+
+private def bitmap : Bitmap → String
+  | none => "none"
+  | some b => "(some " ++ bytes b ++ ")"
+
+private def window (w : Window) : String := s!"⟨{w.offset}, {w.length}⟩"
+
+private def segments (s : Segments) : String :=
+  let width := match s.width with
+    | .i32 => ".i32"
+    | .i64 => ".i64"
+  s!"⟨{bitmap s.validity}, {width}, {bytes s.offsets}⟩"
+
+private def word (w : WordWidth) : String := s!".w{w.bytes * 8}"
+
+private def column : Column → String
+  | .boolean valid data => s!".boolean {bitmap valid} {bytes data}"
+  | .integer valid w signed data =>
+    s!".integer {bitmap valid} {word w} {signed} {bytes data}"
+  | .binary s data => s!".binary {segments s} {bytes data}"
+  | .list s w child => s!".list {segments s} {window w} ({column child})"
+  | .dictionary k w values =>
+    let keys := s!"⟨{bitmap k.validity}, {word k.width}, {bytes k.data}⟩"
+    s!".dictionary {keys} {window w} ({column values})"
+
+private def chunks (name : String) (cs : Chunked) : String :=
+  let parts := cs.parts.zipIdx.map fun (c,i) =>
+    let n := s!"{name}{i}"
+    let v := c.view
+    let literal := s!"def {n} : View :=\n  ⟨{column v.column}, {window v.window}⟩"
+    let proof := s!"⟨{n}, (Column.validate_iff {n}.column {n}.window).mp (by decide +kernel)⟩"
+    (literal, proof)
+  let views := String.intercalate "\n\n" (parts.map Prod.fst)
+  let checked := String.intercalate ",\n   " (parts.map Prod.snd)
+  views ++ s!"\n\ndef {name} : Chunked :=\n  ⟨[{checked}]⟩"
+
+/-- Emit equality for a match, or a proof of inequality and the *complete*
+    set of different rows. Both include validity, null counts and slice semantics.
+    Replay with Lean to check all computed claims independently. -/
+def render (source : Chunked) (steps : Plan) (candidate : Chunked) : Bool × String :=
+  let rows := source.changedRows steps candidate
+  let selected := source.slice steps
+  let plan := String.intercalate ", " (steps.map fun r => s!"⟨{r.start}, {r.count}⟩")
+  let decision := if rows.isEmpty then
+      "theorem decision : steps.logical source.logical = candidate.logical :=\n" ++
+      "  (Chunked.changedRows_empty_iff source steps candidate).mp checked"
+    else
+      "theorem decision : steps.logical source.logical ≠ candidate.logical := by\n" ++
+      "  intro same\n" ++
+      "  have h := (Chunked.changedRows_empty_iff source steps candidate).mpr same\n" ++
+      "  rw [checked] at h\n" ++
+      "  contradiction"
+  (rows.isEmpty, String.intercalate "\n" [
+    "import Arrow", "",
+    "-- Contains all underlying bytes, including masked values and unsliced data.",
+    "open Arrow", "namespace ArrowCase", "",
+    "set_option maxRecDepth 8192", "set_option maxHeartbeats 20000000", "",
+    chunks "source" source, "", chunks "candidate" candidate, "",
+    s!"def steps : Plan := [{plan}]", "",
+    "theorem slice : (source.slice steps).storage = source.storage ∧",
+    "    (source.slice steps).decode = steps.logical source.logical :=",
+    "  ⟨source.same_storage steps, source.slice_correct steps⟩", "",
+    s!"theorem statistics : (source.slice steps).length = {selected.length} ∧",
+    s!"    (source.slice steps).encodedNullCount = {selected.encodedNullCount} ∧",
+    s!"    (source.slice steps).nullCount = {selected.nullCount} ∧",
+    s!"    candidate.length = {candidate.length} ∧",
+    s!"    candidate.encodedNullCount = {candidate.encodedNullCount} ∧",
+    s!"    candidate.nullCount = {candidate.nullCount} := by decide +kernel", "",
+    s!"theorem checked : source.changedRows steps candidate = {rows} := by",
+    "  rw [← Replay.indices_eq]",
+    "  decide +kernel", "",
+    "theorem positions (i : Nat) :",
+    s!"    (steps.logical source.logical)[i]? ≠ candidate.logical[i]? ↔ i ∈ {rows} := by",
+    "  rw [← checked, Chunked.changedRows_eq, mem_mismatchRows]", "",
+    decision, "", "#print axioms positions", "#print axioms decision",
+    "end ArrowCase"])
+
+end Arrow.Certificate

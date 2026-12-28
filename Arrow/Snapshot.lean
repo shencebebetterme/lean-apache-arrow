@@ -1,4 +1,4 @@
-import Arrow
+import Arrow.Certificate
 import Lean.Data.Json
 
 /-! JSON transport for local buffer snapshots. The trust boundary for the proofs
@@ -298,14 +298,26 @@ private def diffFields (result : DiffReport) : Json := Json.mkObj [
   ("expected_length", result.expectedLength), ("actual_length", result.actualLength),
   ("mismatch_count", result.mismatchCount), ("rows", toJson result.rows)]
 
-/-- A comparison always reads both logical results. Reveal row contents only on request. -/
-private def compareResults (source : Source) (steps : Plan) (candidate : Source)
-    (summary trace : Bool) (diffLimit : Option Nat) : Except Json (Bool × Json) := do
+private def comparisonInputs (source candidate : Source) : Except Json (Chunked × Chunked) := do
   let x ← asChunks "" source
   let y ← asChunks "candidate." candidate
   if let (some a, some b) := (x.parts.head?, y.parts.head?) then
     unless sameLayout (valueLayout a.view.column) (valueLayout b.view.column) do
       throw (Json.mkObj [("code", "layout_mismatch"), ("message", "incompatible candidate layout")])
+  return (x, y)
+
+/-- Compare the very same validated snapshots as the JSON API. Only an
+    explicit request for a proof can expose all physical bytes. -/
+def certificate (src : String) : Except String (Bool × String) := do
+  let (source, steps, other) ← parse src false
+  let some candidate := other | throw "--emit-lean requires a candidate"
+  let (x, y) ← (comparisonInputs source candidate).mapError Json.compress
+  return Certificate.render x steps y
+
+/-- A comparison always reads both logical results. Reveal row contents only on request. -/
+private def compareResults (source : Source) (steps : Plan) (candidate : Source)
+    (summary trace : Bool) (diffLimit : Option Nat) : Except Json (Bool × Json) := do
+  let (x, y) ← comparisonInputs source candidate
   let (first, extra) : Option Difference × List (String × Json) := match diffLimit with
     | none => (x.compareSlice steps y, [])
     | some limit =>

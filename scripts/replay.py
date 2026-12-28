@@ -2,11 +2,11 @@
 """Replay all public theorem roots in the built library with an independent kernel."""
 
 import json
-from pathlib import Path
+import os
 import re
 import subprocess
 import tempfile
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = "Arrow"
@@ -21,13 +21,22 @@ CONFIG = {
 }
 
 
-def invoke(*args, stdin=None, stdout=subprocess.PIPE):
-    cmd = ["lake", "env", *args]
-    result = subprocess.run(cmd, cwd=ROOT, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE)
+def invoke(*args, stdin=None, stdout=subprocess.PIPE, work=None):
+    env = None
+    if work is None:
+        cmd = ["lake", "env", *args]
+    else:
+        # Never search the input snapshot's directory for compiled Lean modules.
+        toolchain = (ROOT / "lean-toolchain").read_text().strip()
+        cmd = ["elan", "run", toolchain, *args]
+        path = os.pathsep.join(map(str, (work, ROOT / ".lake/build/lib/lean")))
+        env = dict(os.environ, LEAN_PATH=path)
+    result = subprocess.run(cmd, cwd=work or ROOT, stdin=stdin, stdout=stdout,
+                            stderr=subprocess.PIPE, env=env, check=False)
     # In Lean 4.35 a misspelled export root can print a panic but exit zero.
     if result.returncode or result.stderr.strip():
         log = result.stderr or result.stdout or b"(no diagnostic)"
-        raise SystemExit(f"{args[0]} failed ({result.returncode}): {log.decode(errors='replace')[:2000]}")
+        raise RuntimeError(f"{args[0]} failed ({result.returncode}): {log.decode(errors='replace')[:2000]}")
     return result.stdout
 
 
@@ -61,25 +70,31 @@ def confirm(stream, requested):
         raise ValueError("missing theorem records: " + ", ".join(".".join(t) for t in sorted(missing)))
 
 
+def replay(module, roots, work=None):
+    """Check that every requested theorem and its dependencies reach Nanoda."""
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "nanoda.json"
+        config.write_text(json.dumps(CONFIG), encoding="utf-8")
+        with tempfile.TemporaryFile() as stream:
+            invoke("leanexport", module, "--", *roots, stdout=stream, work=work)
+            stream.seek(0)
+            confirm(stream, roots)
+            stream.seek(0)
+            result = invoke("nanoda_bin", str(config), stdin=stream, work=work).decode()
+    match = re.search(r"Checked ([0-9]+) declarations with no errors", result)
+    if not match or int(match[1]) < len(roots):
+        raise RuntimeError(f"Incomplete Nanoda replay: {result[-1000:]}")
+    return int(match[1])
+
+
 def main():
     out = invoke("lean", "-DwarningAsError=true", "tests/ReplayRoots.lean")
     roots = sorted(out.decode().splitlines())
     if not roots or any(not name.startswith(MODULE + ".") for name in roots):
         raise SystemExit("expected fully qualified project theorem names")
-    with tempfile.TemporaryDirectory() as tmp:
-        config = Path(tmp) / "nanoda.json"
-        config.write_text(json.dumps(CONFIG), encoding="utf-8")
-        with tempfile.TemporaryFile() as stream:
-            invoke("leanexport", MODULE, "--", *roots, stdout=stream)
-            stream.seek(0)
-            confirm(stream, roots)
-            stream.seek(0)
-            result = invoke("nanoda_bin", str(config), stdin=stream).decode()
-    match = re.search(r"Checked ([0-9]+) declarations with no errors", result)
-    if not match or int(match[1]) < len(roots):
-        raise SystemExit(f"Incomplete Nanoda replay: {result[-1000:]}")
+    count = replay(MODULE, roots)
     print(f"{MODULE}: confirmed {len(roots)} theorem records including generated lemmas")
-    print(f"Nanoda: {match[0]} (including transitive dependencies)")
+    print(f"Nanoda: Checked {count} declarations with no errors (including transitive dependencies)")
 
 
 if __name__ == "__main__":
