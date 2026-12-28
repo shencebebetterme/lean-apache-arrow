@@ -59,9 +59,18 @@ The [two-row proof](examples/ArcAgreement.lean) starts at sliced Arrow
 buffers and recovers all twelve worker positions. The answer labels
 come from the measured runs. The worker order is simulated.
 
+[Add Granite](docs/arc.md#when-four-models-agree-on-a-wrong-answer)
+as a fourth model and it keeps all 3,548 of its choices. Yet 82
+questions change from disagreement to unanimity. On **23** of those
+the four models converge on the same wrong answer. The packed evidence
+and twelve original Parquet exports give the same Lean proof for the
+comparison they share.
+
 A [two-row swap](docs/arc-drift.md) preserves every question ID in every
 transition group. `--against PRIOR/questions.parquet` still finds the two
 wrong assignments, even when models and worker batches change order.
+Add `--certify` to prove their exact count and identify every changed
+question and model slot.
 
 Use [the Python adapter](docs/panel.md#pyarrow) for your own integer
 decision columns. It accepts independently ordered, sliced and chunked

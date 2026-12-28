@@ -99,12 +99,26 @@ class Terms:
         mode = row["agreement"].replace("_choice", "Choice")
         self.call(agreement, "Arrow.Panel.Agreement." + mode)
 
-    def patterns(self, term, path=()):
+    def patterns(self, term, width, path=()):
         if term not in self.apps:
+            name = self.constants.get(term, ())
+            if not path and name and len(name) == 2 and name[0] == "PanelCase" and name[1].startswith("piece"):
+                yield from self.patterns(self.values[name], width)
+                return
             self.call(term, BASE + "Groups.empty")
+            if len(path) >= width:
+                raise ValueError("unexpected empty leaf in exported pattern tree")
             return
         fn, arg = self.apps[term]
+        if not path and fn in self.apps:
+            operator, left = self.apps[fn]
+            if self.constants.get(operator) == tuple((BASE + "Groups.merge").split(".")):
+                yield from self.patterns(left, width)
+                yield from self.patterns(arg, width)
+                return
         if self.constants.get(fn) == tuple((BASE + "Groups.ids").split(".")):
+            if len(path) != width:
+                raise ValueError("unexpected width in exported pattern tree")
             ids = [self.natural(k) for k in self.sequence(arg, "Nat")]
             if ids:
                 yield path, ids
@@ -112,10 +126,10 @@ class Terms:
         children = self.call(term, BASE + "Groups.branch", 5)
         events = ("retained", "missed", "gain", "loss", "replacement")
         for event, child in zip(events, children, strict=True):
-            yield from self.patterns(child, (*path, event))
+            yield from self.patterns(child, width, (*path, event))
 
 
-def bind(stream, rows, models, counts, groups):
+def bind(stream, rows, models, counts, groups, different_choices=None):
     terms = Terms(stream)
     *params, matrix = terms.call(terms.types["PanelCase", "verified"], BASE + "Verified", 5)
     if tuple(map(terms.natural, params)) != (models, 0, rows[-1]["sample_id"] + 1, len(rows)):
@@ -141,6 +155,16 @@ def bind(stream, rows, models, counts, groups):
     source, = terms.call(collection, BASE + "Block.rows", 1)
     terms.call(source, "PanelCase.matrix")
     terms.call(rhs, "PanelCase.patterns")
-    if (terms.natural(width) != models
-            or dict(terms.patterns(terms.values["PanelCase", "patterns"])) != groups):
+    extracted = {}
+    for key, ids in terms.patterns(terms.values["PanelCase", "patterns"], models):
+        extracted.setdefault(key, []).extend(ids)
+    if terms.natural(width) != models or extracted != groups:
         raise ValueError("exported event combinations and sample IDs differ from Parquet")
+    if different_choices is not None:
+        ty, lhs, rhs = terms.call(terms.types["PanelCase", "differentChoices"], "Eq", 3)
+        terms.call(ty, "Nat")
+        collection, = terms.call(lhs, BASE + "Groups.changeCount", 1)
+        source, = terms.call(collection, BASE + "Block.rows", 1)
+        terms.call(source, "PanelCase.matrix")
+        if terms.natural(rhs) != different_choices:
+            raise ValueError("exported historical difference count disagrees with Parquet")

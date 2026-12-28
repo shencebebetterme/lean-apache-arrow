@@ -152,6 +152,10 @@ import Lean
 #print axioms Arrow.Panel.Replay.Groups.lookup_build
 #print axioms Arrow.Panel.Replay.Groups.exact_ids
 #print axioms Arrow.Panel.Replay.Groups.equal_iff
+#print axioms Arrow.Panel.Replay.Groups.build_append
+#print axioms Arrow.Panel.Replay.Groups.combine
+#print axioms Arrow.Panel.Replay.Groups.exact_changes
+#print axioms Arrow.Panel.Replay.Groups.changeCount_concat
 #print axioms Arrow.Panel.outcome_mixed
 #print axioms Arrow.Panel.same_choice_stable
 #print axioms Arrow.Panel.Replay.Question.partition

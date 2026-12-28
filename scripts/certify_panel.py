@@ -112,13 +112,52 @@ def check_patterns(patterns, variant, names, expected):
     return hashlib.sha256(raw).hexdigest()
 
 
-def render(rows, n):
+def check_differences(path, variant, names, rows):
+    """Recover every changed (ID, model, side, old, new) from the normalized history."""
+    slots = [name.split("/") for name in names]
+    if (len(slots) % 2 or any(len(s) != 2 or not s[0] for s in slots)
+            or any(a[0] != b[0] or a[1] != "baseline" or b[1] != "candidate"
+                   for a, b in zip(slots[::2], slots[1::2], strict=True))):
+        raise ValueError("expected paired baseline and candidate slots in the history matrix")
+    expected = {
+        (r["sample_id"], model, side): (a, b) for r in rows
+        for (model, side), a, b in zip(slots, r["baseline"], r["candidate"], strict=True)
+        if a != b
+    }
+    raw = path.read_bytes()
+    table = pq.read_table(pa.BufferReader(raw), filters=[("variant", "=", variant)])
+    observed = {}
+    for item in table.to_pylist():
+        key = (item["sample_id"], item["model"], item["side"])
+        if key in observed or any(type(item[k]) is not int for k in ("sample_id", "prior", "current")):
+            raise ValueError("duplicate or invalid historical difference")
+        observed[key] = (item["prior"], item["current"])
+    if expected != observed:
+        raise ValueError("the differences table disagrees with individual historical choices")
+    return {"differences_sha256": hashlib.sha256(raw).hexdigest(), "different_choices": len(expected)}
+
+
+def balanced(nodes, concat, compose):
+    while len(nodes) > 1:
+        merged = []
+        for i in range(0, len(nodes)-1, 2):
+            (a, ha), (b, hb) = nodes[i:i+2]
+            merged.append((f"({concat} {a} {b})", f"({compose} {ha} {hb})"))
+        nodes = merged + (nodes[-1:] if len(nodes) % 2 else [])
+    return nodes[0]
+
+
+def render(rows, n, *, history=False):
+    # Limit each large event-index reduction to one block. The index of
+    # the entire panel is then a balanced merge of its checked pieces.
+    segmented = n > 4 or len(rows) * n > 16384
+    dependency = "Arrow.PatternMerge" if segmented or history else "Arrow.Patterns"
     parts = [
-        "import Arrow.Patterns", "", "-- Private normalized choices. Model order is recorded separately.",
+        f"import {dependency}", "", "-- Private normalized choices. Model order is recorded separately.",
         "namespace PanelCase", "open Arrow.Panel.Replay", "",
         "set_option maxRecDepth 32768", "set_option maxHeartbeats 20000000", "",
     ]
-    blocks, lo = [], 0
+    blocks, pieces, changes, lo = [], [], [], 0
     for i in range(0, len(rows), BLOCK):
         block = rows[i:i + BLOCK]
         name = f"block{i // BLOCK}"
@@ -131,14 +170,30 @@ def render(rows, n):
             "  checked (by decide +kernel)", "",
         ])
         blocks.append((name, name + "OK"))
+        if history:
+            count = natural(sum(r["changed"] for r in block))
+            parts.extend([
+                f"theorem {name}Count : Groups.changeCount {name}.rows = {count} := by",
+                "  decide +kernel", "",
+            ])
+            changes.append((name, name + "Count"))
+        if segmented:
+            piece = f"piece{i // BLOCK}"
+            parts.extend([
+                f"def {piece} : Groups := {group_term(block, n)}",
+                f"theorem {piece}OK : Groups.ofRows {n} {name}.rows = {piece} := by",
+                "  apply (Groups.equal_iff _ _).mp",
+                "  decide +kernel", "",
+            ])
+            pieces.append((piece, piece + "OK"))
         lo = hi
-    while len(blocks) > 1:
-        merged = []
-        for i in range(0, len(blocks)-1, 2):
-            (a, ha), (b, hb) = blocks[i:i+2]
-            merged.append((f"(Block.concat {a} {b})", f"(Verified.concat {ha} {hb})"))
-        blocks = merged + (blocks[-1:] if len(blocks) % 2 else [])
-    matrix, decision = blocks[0]
+    matrix, decision = balanced(blocks, "Block.concat", "Verified.concat")
+    if segmented:
+        tree, checked = balanced(pieces, "Groups.merge", "Groups.combine")
+        evidence = [f"  {checked}"]
+    else:
+        tree = group_term(rows, n)
+        evidence = ["  apply (Groups.equal_iff _ _).mp", "  decide +kernel"]
     totals = totals_term(rows, n)
     parts.extend([
         f"def matrix : Block := {matrix}",
@@ -149,20 +204,34 @@ def render(rows, n):
         f"theorem transitions : ∀ q ∈ matrix.rows, q.Valid {n} := verified.transitions",
         f"theorem totals : aggregate matrix.rows = {totals} := by",
         "  rw [verified.totals]", "  rfl", "",
-        f"def patterns : Groups := {group_term(rows, n)}",
-        f"theorem grouped : Groups.ofRows {n} matrix.rows = patterns := by",
-        "  apply (Groups.equal_iff _ _).mp",
-        "  decide +kernel", "",
+        f"def patterns : Groups := {tree}",
+        f"theorem grouped : Groups.ofRows {n} matrix.rows = patterns :=" + ("" if segmented else " by"),
+        *evidence, "",
         f"theorem patternIds (ks : Signature) (width : ks.length = {n}) :",
         "    Groups.lookup ks patterns = selected matrix.rows ks :=",
         "  Groups.exact_ids verified grouped ks width", "",
+    ])
+    if history:
+        _, count_proof = balanced(changes, "Block.concat", "Groups.changeCount_concat")
+        difference_count = natural(sum(r["changed"] for r in rows))
+        parts.extend([
+            f"theorem differentChoices : Groups.changeCount matrix.rows = {difference_count} :=",
+            f"  {count_proof}", "",
+            "theorem changeAt (id slot : Nat) :",
+            f"    Groups.hit {n} patterns id slot ↔ ∃ q ∈ matrix.rows, q.id = id ∧",
+            "      ∃ d, q.decisions[slot]? = some d ∧ d.baseline ≠ d.candidate :=",
+            "  Groups.exact_changes verified grouped id slot",
+            "#print axioms differentChoices",
+            "#print axioms changeAt", "",
+        ])
+    parts.extend([
         "#print axioms ordered", "#print axioms transitions", "#print axioms totals",
         "#print axioms patternIds", "end PanelCase", "",
     ])
     return "\n".join(parts).encode()
 
 
-def certify(path, variant, output, *, patterns=None):
+def certify(path, variant, output, *, patterns=None, differences=None):
     if output.exists():
         raise ValueError("the proof folder must be new")
     raw = path.read_bytes()
@@ -176,21 +245,26 @@ def certify(path, variant, output, *, patterns=None):
         raise ValueError("ambiguous model order")
     groups = by_events(rows)
     pattern_hash = check_patterns(patterns, variant, names, groups) if patterns is not None else None
-    proof = render(rows, len(names))
+    if differences is not None:
+        history = check_differences(differences, variant, names, rows)
+        roots = [*ROOTS, "PanelCase.changeAt", "PanelCase.differentChoices"]
+        proof = render(rows, len(names), history=True)
+    else:
+        history, roots, proof = {}, ROOTS, render(rows, len(names))
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "Proof.lean").write_bytes(proof)
-        invoke("lean", "-j", "1", "-s", "65536", "-DwarningAsError=true", "-o", "Proof.olean",
-               "Proof.lean", work=work)
+        invoke("lean", "-j", "1", "-s", "65536", "-DElab.async=false", "-DwarningAsError=true",
+               "-o", "Proof.olean", "Proof.lean", work=work, lean_threads=1)
         invoke("leanchecker", "Proof", work=work, lean_threads=1)
         totals = counts(rows, len(names))
-        checked = replay("Proof", ROOTS, work,
-                         bind=lambda stream: bind(stream, rows, len(names), totals, groups))
+        checked = replay("Proof", roots, work, bind=lambda stream: bind(
+            stream, rows, len(names), totals, groups, history.get("different_choices")))
     record = {
         "variant": variant, "models": names, "questions": len(rows), "counts": totals,
         "exported_matrix_checked": True, "exported_pattern_ids_checked": True,
         "distinct_patterns": len(groups), "patterns_sha256": pattern_hash,
-        "roots": ROOTS, "declarations": checked, "proof_sha256": hashlib.sha256(proof).hexdigest(),
+        **history, "roots": roots, "declarations": checked, "proof_sha256": hashlib.sha256(proof).hexdigest(),
         "parquet_sha256": hashlib.sha256(raw).hexdigest(),
     }
     output.mkdir(mode=0o700)
@@ -204,10 +278,12 @@ def main():
     parser.add_argument("path", type=Path, help="questions.parquet from arc_panel.py")
     parser.add_argument("--variant", required=True)
     parser.add_argument("--patterns", type=Path, help="also verify all groups in this patterns.parquet")
+    parser.add_argument("--differences", type=Path, help="check differences.parquet against a history matrix")
     parser.add_argument("--output", type=Path, required=True, help="new private proof directory")
     args = parser.parse_args()
     try:
-        print(json.dumps(certify(args.path, args.variant, args.output, patterns=args.patterns), indent=2))
+        result = certify(args.path, args.variant, args.output, patterns=args.patterns, differences=args.differences)
+        print(json.dumps(result, indent=2))
     except (OSError, ValueError, RuntimeError, TypeError, LookupError, pa.ArrowException) as exc:
         parser.exit(2, f"panel proof: {exc}\n")
 

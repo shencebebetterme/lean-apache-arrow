@@ -1,6 +1,6 @@
 # Did a CPU change help one model and hurt another on the same question?
 
-[Lean Quantization](https://github.com/shencebebetterme/lean-quantization/tree/05883d45cdb7b55229ca94989a4f416bf663f694/examples/arc)
+[Lean Quantization](https://github.com/shencebebetterme/lean-quantization/tree/d36761fef78c6ed8c7ab9171b4605f38dc5f7e22/examples/arc)
 records the outcomes of an exact U8 recode and a direct AVX2 path on the
 same quantized weights. Join the exported choices of Qwen2.5 and Qwen3
 by question. A single accuracy number hides the following changes.
@@ -124,6 +124,73 @@ assert row[0] == len(row[1]) == 62 and row[1][:3] == [11, 17, 77]
 PY
 ```
 
+## When four models agree on a wrong answer
+
+Suppose a service sends a question to a human when its models disagree.
+On ARC-Challenge row 23 the correct choice is C. The four choices
+change from **C, D, A, A** to **A, A, A, A**. An agreement rule would
+now let this incorrect answer pass. Granite, the fourth model, keeps
+every one of its choices in this experiment.
+
+| Four models, 3,548 questions | Count |
+| --- | ---: |
+| Unanimous on both paths, same answer | 40 |
+| Unanimous on both paths, new answer | 0 |
+| Unanimous before, disagreement after | 185 |
+| Disagreement before, unanimous after | 82 |
+| Disagreement on both paths | 3,241 |
+
+All four models agree on 225 questions before the change and 122 after.
+Of the 82 newly unanimous answers, **23 are wrong**. Eleven come from
+Challenge and twelve from Easy. This query recovers their IDs.
+
+```sh
+.venv/bin/python scripts/arc_panel.py ../lean-quantization/examples/arc/evidence \
+  --records --models qwen q3 he ibm --certify --output arc-run/four
+.venv/bin/python - <<'PY'
+import duckdb
+rows = duckdb.execute("""
+  SELECT sample_id, gold, baseline, candidate
+  FROM 'arc-run/four/questions.parquet'
+  WHERE agreement = 'converged' AND candidate[1] <> gold
+  ORDER BY sample_id
+""").fetchall()
+assert len(rows) == 23
+assert rows[0] == (23, 2, [2, 3, 0, 0], [0, 0, 0, 0])
+PY
+```
+
+Exactly 3,185 questions have some changed and some unchanged models.
+On 389 of these, one model improves as another worsens. There are
+328 questions with one gain and one loss, 38 with one gain and two
+losses, and 23 with two gains and one loss. Those last 23 are separate
+from the 23 wrong unanimous answers. Opposing changes imply disagreement.
+The four models exhibit 245 distinct ordered combinations of events.
+
+Run the same audit on the original evaluator outputs, with stock as a
+control. Use the same model sequence for a direct proof comparison.
+
+```sh
+.venv/bin/python scripts/arc_panel.py "$RUN/data" --models qwen q3 he ibm \
+  --variants raw stock --verify-runs --require-stable stock --certify \
+  --output arc-run/original
+cmp arc-run/four/proof-raw/Proof.lean arc-run/original/proof-raw/Proof.lean
+```
+
+All 14,192 stock choices matched their recoded counterparts. The raw
+comparison produced byte-identical Lean source from packed records and
+original exports. Its SHA-256 was
+`f6741da4167aeba6c40f97cd8586a8fca80dd2e9ea3b9e4c5e6109ba5a221ba5`.
+Nanoda replayed 1,223 declarations per comparison. Changing the physical
+batch sizes and worker counts preserved every logical field and original
+file position in the twelve input tables.
+
+| Queues | Batch limit | Input rows moved out of 42,576 | Views with nonzero offsets | ID and label views checked |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 128 | 0 | 0 | 672 |
+| 3 | 61 | 42,208 | 660 | 1,992 |
+| 7 | 31 | 42,455 | 1,320 | 3,312 |
+
 ## Check actual Parquet exports
 
 Pass the output root of the ARC evaluator in Lean Quantization. Use a
@@ -154,7 +221,8 @@ new directory for every audit.
   deterministic so a failure can be reproduced.
 * [`--against PRIOR/questions.parquet`](arc-drift.md) also compares both
   sets of choices with an earlier run by question and model name. Model
-  columns and input files can arrive in different orders.
+  columns and input files can arrive in different orders. With `--certify`
+  each comparison gets a second proof covering every historical difference.
 * `--require-stable` names candidate paths that must preserve **every**
   choice. Exit 0 indicates a completed audit, 1 a failed comparison
   with a complete result, 2 invalid input, an internal disagreement
@@ -252,7 +320,7 @@ without either sidecar is treated as supplied choices. Check the
 
 Lean Quantization checks the original binary32 scores and first winning
 positions. To replay that proof independently, run its
-[`examples/arc/prove.py`](https://github.com/shencebebetterme/lean-quantization/blob/05883d45cdb7b55229ca94989a4f416bf663f694/examples/arc/prove.py)
+[`examples/arc/prove.py`](https://github.com/shencebebetterme/lean-quantization/blob/d36761fef78c6ed8c7ab9171b4605f38dc5f7e22/examples/arc/prove.py)
 on each packed file from that repository. Arrow leaves the 40 score
 bytes opaque. Neither step certifies the model execution, tokenization,
 the truth of the supplied gold labels or the Parquet readers.

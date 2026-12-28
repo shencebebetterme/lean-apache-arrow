@@ -106,9 +106,57 @@ order, then baseline before candidate. `--against` exits 1 for an actual
 choice difference and 2 for invalid or incomparable inputs. This can
 be combined with `--require-stable`, which checks agreement between
 CPU paths *within* the current run. Both checks must pass for exit 0.
-`--certify` certifies the current run's normalized decisions and
-groups. Comparing the two runs uses the checked native join and
-independent Arrow gathers. A reference file must come from a trusted capture.
+
+## Verify each historical difference
+
+Combine `--against` and `--certify`. Keep the original reference in a
+separate directory. For example, repeat the injected swap with proofs.
+
+```sh
+.venv/bin/python scripts/arc_panel.py arc-run/three/swapped --models qwen q3 he \
+  --variants raw --against arc-run/three/questions.parquet --certify \
+  --output arc-run/verified-negative
+# Expected exit 1, including after both successful replays.
+```
+
+The result includes the current matrix proof and a second proof for
+the history. The latter compares six slots per question, in this order.
+
+| Index | Model | Slot |
+| ---: | --- | --- |
+| 0 | Qwen2.5 | baseline |
+| 1 | Qwen2.5 | candidate |
+| 2 | Qwen3 | baseline |
+| 3 | Qwen3 | candidate |
+| 4 | Helium | baseline |
+| 5 | Helium | candidate |
+
+The new `history.parquet` has the prior vector in `baseline` and the
+current vector in `candidate`. Replay it independently, including the
+complete list of differences.
+
+```sh
+out=arc-run/verified-negative
+.venv/bin/python scripts/certify_panel.py "$out/history.parquet" \
+  --variant raw --differences "$out/differences.parquet" --output "$out/replay"
+cmp "$out/history-proof-raw/Proof.lean" "$out/replay/Proof.lean"
+```
+
+[PatternMerge](../Arrow/PatternMerge.lean) builds an index within each
+block and proves that merging blocks concatenates the ID lists at
+each matching group. `PanelCase.changeAt` characterizes every pair of
+question ID and slot in a changed group by inequality of its actual
+choices. `PanelCase.differentChoices` counts changes directly from the
+choice vectors. Here it proves exactly **two differences among 21,288
+comparisons**, both in slot 1. The eight-slot case uses the same
+theorems.
+
+The adapter checks the ID, model, side, prior choice and current choice
+in every row of `differences.parquet` against those vectors. It reads
+the numerical matrix, index and count back from the terms given to
+Nanoda. Nine theorem roots are replayed. The proof starts with numeric
+slots. Mapping names to slots, joining the actual files and checking
+the reference file's origin remain external. Use a trusted capture.
 
 The two rows use [AI2 ARC test data and the published
 measurement protocol](arc.md#evidence-and-scope). The derived data

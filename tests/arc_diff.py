@@ -317,7 +317,10 @@ class ArcPanel(unittest.TestCase):
     def test_historical_comparison(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root, [*CASES, (0, "1000", "2000"), (0, "1000", "3000")])
+            # Repeat one pattern across three independent block proofs.
+            cases = [*CASES, (0, "1000", "2000"), (0, "1000", "3000"), *([CASES[0]]*119)]
+            write(root, cases)
+            choices = len(cases) * len(MODELS) * 2
             original = call(root, "--output", root / "reference")
             rows = pq.read_table(root / "reference/questions.parquet").to_pylist()[::-1]
             history = root / "reverse.parquet"
@@ -331,7 +334,7 @@ class ArcPanel(unittest.TestCase):
             self.assertEqual(current["against"]["take"], [3, 2, 1, 0])
             for lane in ("raw", "stock"):
                 self.assertEqual(current["against"]["variants"][lane], {
-                    "checked_choices": 80, "different_choices": 0, "different_questions": 0, "first": None,
+                    "checked_choices": choices, "different_choices": 0, "different_questions": 0, "first": None,
                 })
                 # Reordering models preserves the per-question joint outcomes.
                 self.assertEqual(original["variants"][lane]["agreement"], current["variants"][lane]["agreement"])
@@ -343,27 +346,49 @@ class ArcPanel(unittest.TestCase):
             event["baseline"][0] = 0
             observed = compare(altered, 1)["against"]["variants"]
             self.assertEqual(observed["raw"], {
-                "checked_choices": 80, "different_choices": 1, "different_questions": 1,
+                "checked_choices": choices, "different_choices": 1, "different_questions": 1,
                 "first": {"sample_id": 6, "model": MODELS[0], "side": "baseline"},
             })
             self.assertEqual(observed["stock"]["different_choices"], 0)
             # Adjacent mistakes trade wrong answers. Even the individual
             # transition membership and the model's choice histogram agree.
             swapped = [{**r, "candidate": list(r["candidate"])} for r in rows]
-            a, b = [r for r in swapped if r["variant"] == "raw" and r["sample_id"] >= 8]
+            a, b = [r for r in swapped if r["variant"] == "raw" and r["sample_id"] in (8, 9)]
             self.assertEqual(a["events"], b["events"])
             a["candidate"][0], b["candidate"][0] = b["candidate"][0], a["candidate"][0]
-            report = compare(swapped, 1, "--output", root / "drift")
-            self.assertEqual(report["variants"], current["variants"])
-            differences = pq.read_table(root / "drift/differences.parquet").to_pylist()
+            out = root / "drift"
+            report = compare(swapped, 1, "--output", out, "--variants", "raw", "--certify")
+            report["variants"]["raw"].pop("certificate")
+            self.assertEqual(report["variants"]["raw"], current["variants"]["raw"])
+            changes = out / "differences.parquet"
+            differences = pq.read_table(changes).to_pylist()
             self.assertEqual(differences, [
                 {"variant": "raw", "sample_id": i, "model": MODELS[0], "side": "candidate",
                  "prior": a, "current": b} for i, a, b in [(8, 3, 2), (9, 2, 3)]
             ])
-            self.assertEqual(report["against"]["variants"]["raw"], {
-                "checked_choices": 80, "different_choices": 2, "different_questions": 2,
+            historical = report["against"]["variants"]["raw"]
+            proof = historical.pop("certificate")
+            self.assertEqual(historical, {
+                "checked_choices": choices, "different_choices": 2, "different_questions": 2,
                 "first": {"sample_id": 8, "model": MODELS[0], "side": "candidate"},
             })
+            self.assertEqual(proof["different_choices"], 2)
+            self.assertEqual(proof["counts"]["stable"], len(cases) - 2)
+            self.assertEqual(proof["differences_sha256"], hashlib.sha256(changes.read_bytes()).hexdigest())
+            self.assertEqual(proof["models"][-2:], ["d/baseline", "d/candidate"])
+            self.assertIn("PanelCase.changeAt", proof["roots"])
+            self.assertIn("PanelCase.differentChoices", proof["roots"])
+            self.assertTrue((out / "history-proof-raw/Proof.lean").is_file())
+
+            # The same number of changes on the same row IDs with a
+            # different model or direction must not pass the replay.
+            for change in ({"model": "a"}, {"side": "baseline"}, {"prior": 0}):
+                altered = [{**differences[0], **change}, differences[1]]
+                pq.write_table(pa.Table.from_pylist(altered), changes)
+                with self.assertRaisesRegex(ValueError, "individual historical choices"):
+                    certify_panel.certify(out / "history.parquet", "raw", root / "wrong", differences=changes)
+            with self.assertRaisesRegex(ValueError, "paired"):
+                certify_panel.check_differences(changes, "raw", ["d/candidate", "d/baseline"], [])
             renamed = [{**r, "models": MODELS[::-1]} for r in rows]
             self.assertGreater(compare(renamed, 1)["against"]["variants"]["raw"]["different_questions"], 0)
             for change in ({"gold": 2}, {"models": ["a"]*4}, {"baseline": []}, {"candidate": [1, 2, 3, 4]}):

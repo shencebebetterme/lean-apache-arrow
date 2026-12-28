@@ -210,7 +210,8 @@ def bind_runs(result, inputs, lanes, questions, verify, summaries):
             raise ValueError(f"{name}: variants disagree on the prompt or answer encoding")
 
 
-def against(path: Path, observed: pa.Table, models: list[str], variants: list[str], destination: Path):
+def against(path: Path, observed: pa.Table, models: list[str], variants: list[str], destination: Path,
+            *, history: Path | None = None):
     """Match a prior capture by variant, question and model, allowing a different file layout."""
     fields = ["variant", "models", "sample_id", "split", "row", "choices", "gold", "baseline", "candidate"]
     raw = path.read_bytes()
@@ -222,7 +223,7 @@ def against(path: Path, observed: pa.Table, models: list[str], variants: list[st
         raise ValueError("different or duplicate model names in --against")
     order = [original.index(model) for model in models]
     result = {"sha256": hashlib.sha256(raw).hexdigest(), "models": original, "take": order, "variants": {}}
-    differences = []
+    differences, comparison = [], []
     for lane in variants:
         prior = previous.filter(pc.equal(previous["variant"], lane))
         current = observed.filter(pc.equal(observed["variant"], lane))
@@ -253,6 +254,11 @@ def against(path: Path, observed: pa.Table, models: list[str], variants: list[st
         first = None
         count = 0
         for row in compared["rows"]:
+            if history is not None:
+                comparison.append({
+                    "variant": lane, "models": list(tracks), **questions[row["id"]],
+                    **{k: v for k, v in row.items() if k not in ("id", "gold", "baseline_rows", "candidate_rows")},
+                })
             count += row["changed"]
             if not row["changed"]:
                 continue
@@ -272,6 +278,8 @@ def against(path: Path, observed: pa.Table, models: list[str], variants: list[st
     if len(differences) != sum(v["different_choices"] for v in result["variants"].values()):
         raise ValueError("inconsistent number of historical choice differences")
     pq.write_table(pa.Table.from_pylist(differences, schema=schema), destination)
+    if history is not None:
+        pq.write_table(pa.Table.from_pylist(comparison), history, row_group_size=128)
     return result
 
 
@@ -319,7 +327,8 @@ def run(root, models, baseline, variants, out, *, jobs=4, workers=3, chunk=61, s
         bind_runs(result, inputs, lanes, questions, verify_runs, summaries)
         matrix = pa.Table.from_pylist(questions)
         if reference is not None:
-            result["against"] = against(reference, matrix, models, variants, out / "differences.parquet")
+            result["against"] = against(reference, matrix, models, variants, out / "differences.parquet",
+                                        history=out / "history.parquet" if proofs else None)
         pq.write_table(matrix, out / "questions.parquet", row_group_size=128)
         db.register("matrix", matrix)
         db.execute("""
@@ -341,6 +350,15 @@ def run(root, models, baseline, variants, out, *, jobs=4, workers=3, chunk=61, s
                         for key, count in proof["counts"].items())):
                 raise ValueError("certificate and joined summary disagree")
             variant["certificate"] = proof
+            if reference is not None:
+                historical = result["against"]["variants"][name]
+                replayed = certify(out / "history.parquet", name, out / f"history-proof-{name}",
+                                   differences=out / "differences.parquet")
+                if (replayed["questions"] != n or len(replayed["models"])*n != historical["checked_choices"]
+                        or replayed["different_choices"] != historical["different_choices"]
+                        or n - replayed["counts"]["stable"] != historical["different_questions"]):
+                    raise ValueError("history certificate and individual changes disagree")
+                historical["certificate"] = replayed
         else:
             check_patterns(patterns, name, models, by_events(questions[k*n:(k+1)*n]))
     (out / "report.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -363,8 +381,8 @@ def main():
     parser.add_argument("--verify-runs", action="store_true",
                         help="cross-check summary.json files or source MODEL.json reports with --records")
     parser.add_argument("--certify", action="store_true",
-                        help="replay every normalized choice and transition with Lean and Nanoda")
-    parser.add_argument("--output", type=Path, help="new private directory to retain snapshots and both Parquet tables")
+                        help="replay each normalized choice and transition, including comparisons with --against")
+    parser.add_argument("--output", type=Path, help="new private directory to retain snapshots, tables and proofs")
     args = parser.parse_args()
     if args.variants is None:
         args.variants = ["raw"] if args.records else ["raw", "stock"]
