@@ -104,6 +104,31 @@ Use `--save case.json` to save a reproducer for `arrow-slice`.
 the slice.** Keep them private. The JSON transport copies bytes. Only the slice
 operation inside the model changes metadata alone.
 
+## SQL case study · same row count, different answers
+
+[Run four DuckDB queries](scripts/duckdb_demo.py) on an Arrow table split at
+row 8. Each orders by a unique row identifier, selects three rows beginning
+at row 7, and writes its output to Parquet. The first query preserves every
+column. The other three deliberately use [COALESCE](https://duckdb.org/docs/current/sql/functions/utility)
+to replace one column's nulls. Lean reports the first changed result row using
+zero-based indexing.
+
+| SQL projection | event | tokens | ready |
+| --- | --- | --- | --- |
+| Plain slice | match | match | match |
+| Null string becomes `''` | **row 1** | match | match |
+| Null list becomes `[]` | match | **row 2** | match |
+| Null Boolean becomes `false` | match | match | **row 0** |
+
+```sh
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-duckdb.txt
+.venv/bin/python scripts/duckdb_demo.py
+```
+
+This is an integration test of the comparison workflow. DuckDB executes each
+requested projection correctly. A pipeline that promises to preserve a slice
+would break that promise by inserting any of those defaults.
+
 ## What is established
 
 | Evidence | Result |

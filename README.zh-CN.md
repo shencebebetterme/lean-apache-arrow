@@ -72,6 +72,22 @@ python3 scripts/replay.py
 
 `--save case.json` 可导出离线复现样本。**样本包含完整原始缓冲区，包括 null 隐藏的内容和切片范围外的行，请勿直接分享真实业务数据。** 导出 JSON 和输出逻辑值会复制数据。形式化的零拷贝性质只针对切片步骤。
 
+## DuckDB 实测 · 行数相同，内容却已改变
+
+[四条 SQL](scripts/duckdb_demo.py)读取在第 8 行分块的 Arrow 表，按唯一行号排序，取从第 7 行开始的三行并写入 Parquet。第一条保留原值，另外三条分别用 `COALESCE` 故意改变一列的 null 处理方式。DuckDB 按查询语义执行，Lean 检查导出的结果是否仍满足原始切片的保值约定。
+
+| 查询 | event 字符串 | tokens 嵌套列 | ready 布尔列 |
+| --- | --- | --- | --- |
+| 原始切片 | 一致 | 一致 | 一致 |
+| 字符串 null 改为空串 | **第 1 行不同** | 一致 | 一致 |
+| 列表 null 改为空列表 | 一致 | **第 2 行不同** | 一致 |
+| 布尔 null 改为 false | 一致 | 一致 | **第 0 行不同** |
+
+```sh
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-duckdb.txt
+.venv/bin/python scripts/duckdb_demo.py
+```
+
 ## 已证明和已测试的边界
 
 - [主定理](Arrow/View.lean)把校验成功、任意多次切片复用同一列、嵌套访问全部界内、与列表 `drop` 和 `take` 操作结果相等联系起来。还证明了只改变一个 null 槽隐藏的字节不会影响任意切片的输出。

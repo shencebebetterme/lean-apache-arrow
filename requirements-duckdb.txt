@@ -1,0 +1,2 @@
+-r requirements-pyarrow.txt
+duckdb==2.0.1

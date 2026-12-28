@@ -70,6 +70,13 @@ one descriptor. The file adapter also requires matching Arrow types. These
 transport checks and the presentation of trace addresses are tested. The
 witness theorem concerns the row index, logical values and earlier prefixes.
 
+The [SQL demo](../scripts/duckdb_demo.py) runs the comparison on an
+[Arrow table scanned by DuckDB](https://duckdb.org/docs/current/guides/python/sql_on_arrow).
+An explicit unique key fixes row order before [LIMIT and OFFSET](https://duckdb.org/docs/current/sql/query_syntax/limit).
+Each query is [written to Parquet](https://duckdb.org/docs/current/sql/statements/copy)
+and read back into the checker. Results refer to these concrete files and
+queries. DuckDB, Parquet and general SQL evaluation remain outside the theorem.
+
 ## Specification to source
 
 | Rule | Lean implementation and theorem |
