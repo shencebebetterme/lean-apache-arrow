@@ -90,6 +90,52 @@ are displayed. Use `--trace` for the row addresses and the mismatching values,
 or `--trace --summary` for addresses without payloads. Candidate mode always
 decodes and compares the logical results, even under `--summary`.
 
+## Full comparison with a bounded report
+
+Pass `--diff-limit N` to compare every logical position and add a top-level
+`diff` object on both matches and row mismatches. The flag accepts
+a nonnegative integer up to 2⁶³−1. It applies to every line in JSONL mode.
+A snapshot without a candidate then gets an `input` error. Invalid input,
+invalid layout and incompatible layouts never produce a partial diff.
+Omit the flag to retain the original output and first-difference scan.
+
+| Field in `diff` | Meaning |
+| --- | --- |
+| `expected_length` | Number of source rows after all slices and clamping. |
+| `actual_length` | Number of candidate rows across all chunks. |
+| `mismatch_count` | Count over the entire longer length. Each unequal position contributes once. |
+| `rows` | First `min(N, mismatch_count)` differing positions in strictly increasing order. |
+
+Positions are relative to the sliced result and start at zero. Alignment
+is positional. A reorder may change many positions. There is no sorting,
+key join or attempt to realign insertions. A missing tail row always differs
+from a present row, including a null. Nested lists are compared recursively
+and a changed parent counts once regardless of the number of changed children.
+
+For [reordered.json](../examples/reordered.json), `--summary --diff-limit 2` returns
+exit status 1. The two lists first differ at row 1, and also differ at rows
+2 and 4. The latter falls beyond the end of the source slice.
+
+```json
+{
+  "diff": {"actual_length": 5, "expected_length": 4, "mismatch_count": 3, "rows": [1, 2]},
+  "error": {
+    "actual": {"null": true, "present": true},
+    "code": "row_mismatch",
+    "expected": {"null": false, "present": true},
+    "message": "first mismatch at result row 1",
+    "row": 1
+  },
+  "ok": false
+}
+```
+
+A limit of zero gives `rows: []` and preserves `error.row` on a mismatch.
+Even then, `--trace` alone reveals the first differing values. Add
+`--summary` to suppress them. On a match `mismatch_count` is zero,
+`rows` is empty and the ordinary success fields are unchanged.
+The limit bounds the index output. The checker still decodes both columns.
+
 ## Failure diagnostics
 
 An invalid result has `ok: false` and `error` with a stable `code`, diagnostic
@@ -129,9 +175,24 @@ view with PyArrow's metadata and values unless `--summary` is requested.
 
 Use `--candidate FILE` to compare with the entire matching column of a second
 file, even when the source is a single batch. `--candidate-column NAME` can
-select a renamed output. Matching Arrow types are required. In this mode,
-PyArrow independently verifies the comparison result and the first
-difference. A row mismatch returns exit status 1.
+select a renamed output. Matching Arrow types are required. The adapter
+independently checks the comparison result and the first difference against
+the native arrays. A row mismatch returns exit status 1.
+Supply `--diff-limit N` for the same report as the Lean CLI, nested under
+`lean.diff`. Python checks both lengths, the total and the listed positions
+against values read through PyArrow, including under `--summary`.
+
+```sh
+.venv/bin/python scripts/audit.py expected.arrow --column label --all-batches \
+  --candidate output.parquet --candidate-column prediction --diff-limit 10 --summary
+```
+
+In Python, `check_candidate(source, steps, candidate, diff_limit=10, summary=True)`
+accepts two `pyarrow.Array` or `pyarrow.ChunkedArray` inputs and a sequence
+of `(start, count)` steps. The default `diff_limit=None` disables the
+additional report. The adapter returns mismatches with `ok` set to false
+and raises an exception on checker disagreement. A saved snapshot includes
+the candidate. Replay with a different limit without exporting again.
 
 Saving a reproducer is opt-in with `--save path.json`. The file is created
 exclusively with owner-only permissions on POSIX. Its contents include the

@@ -77,6 +77,50 @@ Each query is [written to Parquet](https://duckdb.org/docs/current/sql/statement
 and read back into the checker. Results refer to these concrete files and
 queries. DuckDB, Parquet and general SQL evaluation remain outside the theorem.
 
+## Full diff and earliest witness
+
+[Diff](../Arrow/Diff.lean) defines `mismatchRows xs ys` by filtering the
+increasing range `[0, max xs.length ys.length)` on unequal optional rows.
+`mem_mismatchRows` equates membership with `xs[i]? ≠ ys[i]?`.
+`mismatchRows_strict` proves strict ordering, so no index repeats.
+`tail_mem_mismatchRows` includes every unmatched trailing position.
+
+`Chunked.diffSlice_eq` derives the complete report from the logical source
+slice and candidate using `Chunked.slice_correct` and
+`Chunked.decode_eq_logical`. Write `xs = steps.logical source.logical`,
+`ys = candidate.logical` and `rows = mismatchRows xs ys`. For any limit,
+the report gives both list lengths, `rows.length`, `rows.take limit` and
+the first mismatch with both optional values. Consequences include
+
+- `Chunked.diffSlice_first` proves exact agreement with the first-witness
+  scan at every limit, including zero. Apply `Chunked.compareSlice_witness`
+  to recover the equal-prefix guarantee.
+- `Chunked.diffSlice_zero_iff` equates zero mismatches with logical equality.
+- `Chunked.diffSlice_rows_length` gives the minimum of the limit and the count.
+- `Chunked.diffSlice_count_bounds` places the count between the absolute
+  length difference and the longer length.
+- `Chunked.diffSlice_rechunk` permits independent changes to each side's
+  chunk boundaries when logical rows on that side are preserved.
+
+```lean
+import Arrow
+open Arrow
+
+example (src dst : Chunked) (steps : Plan) (limit : Nat) :
+    (src.diffSlice steps dst limit).mismatchCount = 0 ↔
+      steps.logical src.logical = dst.logical :=
+  Chunked.diffSlice_zero_iff src steps dst limit
+```
+
+The specification uses list indexing to describe each position. The executable
+`diffRows` traverses list tails together and increments a counter. Its
+tail-recursive accumulator retains at most `max 1 limit` indices in reverse,
+so there is always room for the first witness. Only the first pair of values
+requires indexing after the scan. Row traversal is linear plus the work of
+comparing cells. Both decoded lists are materialized. The bound on recorded
+indices does not bound total memory. These complexity observations describe
+the implementation and are separate from the functional correctness proofs.
+
 ## Specification to source
 
 | Rule | Lean implementation and theorem |
@@ -115,4 +159,8 @@ roots, verifies each exported theorem is present and runs Nanoda on the export
 including dependencies. Generated lemmas are included in the reported count.
 The corpus in [pyarrow_diff.py](../tests/pyarrow_diff.py) uses a fixed seed,
 native buffer snapshots, full value and trace comparison, and a separate
-Python list oracle. These tests exercise the implementation boundary.
+Python list oracle. Full comparisons additionally use native PyArrow scalar
+equality under independent partitioning, permutations and length changes.
+[CLI tests](../tests/test_cli.py) enumerate every ordered pair of Boolean
+sequences of length 0 through 3 with nulls, checking three report limits.
+These tests exercise the implementation boundary.

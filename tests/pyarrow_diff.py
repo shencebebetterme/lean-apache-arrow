@@ -243,6 +243,99 @@ def candidate_tests():
     print(f"{count} comparisons of rechunked, mutated, truncated and extended outputs")
 
 
+def full_diff_tests():
+    """Use PyArrow scalar equality as an independent oracle for every aligned position."""
+    rng = random.Random(SEED + 3)
+
+    def repartition(array):
+        # Split without copying. Repeated cuts insert empty chunks anywhere.
+        cuts = sorted([0, len(array)] + [rng.randrange(len(array) + 1) for _ in range(7)])
+        cuts.insert(4, cuts[4])
+        return pa.chunked_array([array.slice(i, j - i) for i, j in zip(cuts, cuts[1:])])
+
+    arrays = [pa.array([value(rng, ty) for _ in range(33)], type=ty) for ty in data_types()]
+    arrays += [masked_binary(), masked_binary(True), masked_list(), masked_list(True)]
+    count = 0
+    for array in arrays:
+        expected = array.slice(1, 30).slice(1, 24)
+        rows = expected.to_pylist()
+        shuffled = rows.copy()
+        rng.shuffle(shuffled)
+        variants = [rows, rows[::-1], shuffled, rows[:5], rows + [None, None], [None] * len(rows)]
+        for j, (values, limit) in enumerate(zip(variants, [0, 1, 4, 0, 5, 99], strict=True)):
+            # Rebuild the candidate with a deliberately nonzero physical offset.
+            observed = pa.array([None] + values, type=array.type).slice(1)
+            source = array if j == 1 else repartition(array)
+            candidate = observed if j == 2 else repartition(observed)
+            rows_changed = [
+                i for i in range(max(len(expected), len(observed)))
+                if i >= len(expected) or i >= len(observed) or not expected[i].equals(observed[i])
+            ]
+            report = audit.check_candidate(
+                source, [(1, 30), (1, 24)], candidate, summary=j % 2 == 0, trace=True, diff_limit=limit
+            )
+            diff = report["lean"]["diff"]
+            if report["ok"] != (not rows_changed) or diff != {
+                "expected_length": len(expected), "actual_length": len(observed),
+                "mismatch_count": len(rows_changed), "rows": rows_changed[:limit],
+            }:
+                raise AssertionError(f"scalar equality disagrees with {diff} for {array.type}")
+            if rows_changed and report["lean"]["error"]["row"] != rows_changed[0]:
+                raise AssertionError("wrong first mismatch")
+            count += 1
+    empty = pa.chunked_array([], type=pa.int8())
+    for limit in (-1, True, 1.5, 2**63):
+        try:
+            audit.check_candidate(empty, [], empty, diff_limit=limit)
+        except ValueError as err:
+            if "diff_limit" not in str(err):
+                raise
+        else:
+            raise AssertionError(f"accepted invalid API diff_limit={limit!r}")
+    print(f"{count} exact diff reports checked against native PyArrow scalar equality")
+
+
+def parquet_diff_test():
+    """Independently chunked source and prediction output, including a renamed column."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source, target = root / "expected.arrow", root / "actual.parquet"
+        values = [i % 10 for i in range(4097)]
+        raw = pa.table({"label": pa.array([None] * 7 + values + [None], type=pa.int8())})
+        with pa.ipc.new_file(str(source), raw.schema) as writer:
+            writer.write_table(raw, max_chunksize=113)
+        common = [
+            sys.executable, audit.ROOT / "scripts" / "audit.py", source, "--column", "label",
+            "--all-batches", "--slice", f"7:{len(values)}", "--batch-size", "53", "--summary", "--trace",
+        ]
+        for extra in (["--diff-limit", "0"], ["--candidate", target, "--diff-limit", "-1"]):
+            proc = subprocess.run(common + extra, capture_output=True, timeout=30)
+            if proc.returncode != 2:
+                raise AssertionError("invalid diff invocation accepted")
+        for name, changed in (("match", []), ("drift", list(range(111, len(values), 71)))):
+            other = values.copy()
+            for i in changed:
+                other[i] = (values[i] + 1) % 10
+            pq.write_table(pa.table({"pred": pa.array(other, type=pa.int8())}), target, row_group_size=97)
+            snap = root / (name + ".json")
+            proc = subprocess.run(
+                common + ["--candidate", target, "--candidate-column", "pred", "--diff-limit", "3",
+                          "--save", snap], text=True, capture_output=True, timeout=30,
+            )
+            report = json.loads(proc.stdout)["lean"]
+            expected = {"expected_length": len(values), "actual_length": len(other),
+                        "mismatch_count": len(changed), "rows": changed[:3]}
+            if proc.returncode != int(bool(changed)) or report["diff"] != expected:
+                raise AssertionError(f"incorrect Parquet comparison {report}")
+            replay = audit.run(json.loads(snap.read_text()), summary=True, trace=True, diff_limit=0)
+            if replay.pop("diff") != {**expected, "rows": []}:
+                raise AssertionError("changing the report limit changed the count")
+            del report["diff"]
+            if replay != report:
+                raise AssertionError("changing the report limit changed the first witness")
+        print("4,097-row IPC-to-Parquet comparison, bounded report and count-only replay passed")
+
+
 def file_tests():
     data = make_demo.batch()
     table = pa.Table.from_batches([data, data])
@@ -384,4 +477,6 @@ if __name__ == "__main__":
     differential()
     differential(chunked=True)
     candidate_tests()
+    full_diff_tests()
+    parquet_diff_test()
     file_tests()

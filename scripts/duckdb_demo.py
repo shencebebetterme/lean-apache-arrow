@@ -37,9 +37,12 @@ def main() -> None:
             result = pq.read_table(path)
             differences = {}
             for key in columns:
-                report = check_candidate(table[key], [(7, 3)], result[key], trace=True)
+                report = check_candidate(table[key], [(7, 3)], result[key], summary=True, diff_limit=1)
+                diff = report["lean"]["diff"]
+                if diff["mismatch_count"] != int(key in expected_differences):
+                    raise AssertionError(f"{name} unexpected mismatch count for {key}: {diff}")
                 if not report["ok"]:
-                    differences[key] = report["lean"]["error"]["row"]
+                    differences[key] = diff["rows"][0]
             if differences != expected_differences:
                 raise AssertionError(f"{name} expected {expected_differences} but got {differences}")
             outcomes = [f"row {differences[k]}" if k in differences else "match" for k in columns]

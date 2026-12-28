@@ -185,8 +185,16 @@ def compare(reference: dict, actual: dict) -> None:
             raise ValueError(f"PyArrow and Lean disagree on {key}")
 
 
-def run(snapshot_data: dict, *, summary=False, trace=False) -> dict:
+def validate_limit(limit: int | None) -> None:
+    if limit is not None and (type(limit) is not int or not 0 <= limit < 1 << 63):
+        raise ValueError("diff_limit must be a nonnegative signed 64-bit integer")
+
+
+def run(snapshot_data: dict, *, summary=False, trace=False, diff_limit: int | None = None) -> dict:
     command = [EXE]
+    if diff_limit is not None:
+        validate_limit(diff_limit)
+        command.extend(["--diff-limit", str(diff_limit)])
     if summary:
         command.append("--summary")
     if trace:
@@ -242,37 +250,65 @@ def check_array(
 def check_candidate(
     array: pa.Array | pa.ChunkedArray,
     steps: list[tuple[int, int]],
-    candidate: pa.ChunkedArray,
+    candidate: pa.Array | pa.ChunkedArray,
     *,
     summary=False,
     trace=False,
+    diff_limit: int | None = None,
     save: Path | None = None,
 ) -> dict:
-    """Check an independently produced column. Chunk boundaries may change."""
+    """Check independently produced rows, allowing different chunk boundaries.
+
+    Set diff_limit to count every mismatch and retain up to that many row
+    indices in report["lean"]["diff"]. Zero preserves the first witness.
+    """
+    validate_limit(diff_limit)
     if array.type != candidate.type:
         raise ValueError(f"incompatible Arrow types {array.type} and {candidate.type}")
     data = snapshot(array, steps)
-    data["candidate"] = {"chunks": snapshot(candidate, [])["chunks"]}
+    data["candidate"] = snapshot(candidate, [])
+    del data["candidate"]["slices"]
     save_snapshot(data, save)
-    result = run(data, summary=summary, trace=trace)
+    result = run(data, summary=summary, trace=trace, diff_limit=diff_limit)
     if isinstance(array, pa.ChunkedArray):
         reference = expected_chunks(array, steps)["values"]
     else:
         reference = normalized(sliced(array, steps).to_pylist())
     observed = normalized(candidate.to_pylist())
+    # A unique sentinel ensures a missing row differs from a present null.
     pairs = itertools.zip_longest(reference, observed, fillvalue=object())
-    mismatch = next((i for i, (x, y) in enumerate(pairs) if x != y), None)
+    unequal = (i for i, (x, y) in enumerate(pairs) if x != y)
+    mismatch = next(unequal, None)
+    expected_report = {
+        "ok": True, "matches": True, "length": len(candidate), "null_count": candidate.null_count
+    }
+    if diff_limit is not None:
+        rows = []
+        count = 0
+        if mismatch is not None:
+            for index in itertools.chain((mismatch,), unequal):
+                if count < diff_limit:
+                    rows.append(index)
+                count += 1
+        diff = {
+            "expected_length": len(reference),
+            "actual_length": len(observed),
+            "mismatch_count": count,
+            "rows": rows,
+        }
+        if json.dumps(result.get("diff"), sort_keys=True) != json.dumps(diff, sort_keys=True):
+            raise ValueError("PyArrow and Lean disagree on the mismatch report")
+        expected_report["diff"] = diff
     if mismatch is None:
-        compare(
-            {"ok": True, "matches": True, "length": len(candidate), "null_count": candidate.null_count},
-            result,
-        )
+        compare(expected_report, result)
     else:
         error = result.get("error", {})
         if result.get("ok") or error.get("code") != "row_mismatch" or error.get("row") != mismatch:
             raise ValueError("PyArrow and Lean disagree on the first mismatched row")
         for key, rows in (("expected", reference), ("actual", observed)):
             meta = error[key]
+            if (summary or not trace) and "value" in meta:
+                raise ValueError("unexpected value in the mismatch report")
             if meta["present"] != (mismatch < len(rows)):
                 raise ValueError(f"PyArrow and Lean disagree on {key} row presence")
             if mismatch < len(rows):
@@ -371,6 +407,12 @@ def main() -> int:
     )
     parser.add_argument("--candidate-column", help="override the column name for the second file")
     parser.add_argument(
+        "--diff-limit",
+        type=nonnegative,
+        metavar="N",
+        help="count all candidate mismatches and list the first N row numbers (0 keeps only the first witness and counts)",
+    )
+    parser.add_argument(
         "--summary", action="store_true", help="omit values, candidate comparisons still read both sides"
     )
     parser.add_argument(
@@ -386,6 +428,8 @@ def main() -> int:
         parser.error("--batch-size must be positive")
     if args.candidate_column is not None and args.candidate is None:
         parser.error("--candidate-column requires --candidate")
+    if args.diff_limit is not None and args.candidate is None:
+        parser.error("--diff-limit requires --candidate")
     try:
         with pa.memory_map(str(args.file), "r") as source:
             array = select(source, args.column, None if args.all_batches else args.batch, args.batch_size)
@@ -398,7 +442,8 @@ def main() -> int:
                     name = args.column if args.candidate_column is None else args.candidate_column
                     candidate = select(target, name, None, args.batch_size)
                     report = check_candidate(
-                        array, args.steps, candidate, summary=args.summary, trace=args.trace, save=args.save
+                        array, args.steps, candidate, summary=args.summary, trace=args.trace,
+                        diff_limit=args.diff_limit, save=args.save,
                     )
         print(json.dumps(report, separators=(",", ":")))
         return 0 if report["ok"] else 1

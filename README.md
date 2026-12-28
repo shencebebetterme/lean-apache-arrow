@@ -71,6 +71,24 @@ form the answer. The zero-length entry in between does not shift any logical
 index. Each output pair records the physical offset and length for one original
 chunk, including empty chunks.
 
+## Count every changed row
+
+An adapter swaps two rows and appends a null in [this example](examples/reordered.json).
+The source slice is `[12, 20, null, 22]`. The candidate is `[12, null, 20, 22, null]`.
+Their differing positions are 1, 2 and 4. A missing row differs from a present null.
+
+```sh
+lake exe arrow-slice --summary --diff-limit 2 examples/reordered.json
+# expected exit 1, error.row = 1
+# diff = {"actual_length":5,"expected_length":4,"mismatch_count":3,"rows":[1,2]}
+```
+
+`--diff-limit N` counts **all** differences and lists the first N zero-based
+positions within the result. Use `--diff-limit 0` for an empty index list.
+The first witness remains available at any limit. A match has count zero.
+The [proof](Arrow/Diff.lean) covers both lengths, the exact count and index
+prefix, and equality with the default first witness under independent chunking.
+
 ## Check a real file
 
 The optional adapter accepts IPC files and streams, Feather, and Parquet.
@@ -106,6 +124,30 @@ By default the adapter selects the first source record batch. Use `--all-batches
 on bounded files to check a global slice across the entire source column.
 Candidate mode always compares row values. It permits different chunk boundaries,
 offsets, and hidden data under nulls.
+
+For a regression gate, count all changes and bound the diagnostic output.
+`--summary` suppresses values even when the first row has a long nested payload.
+
+```sh
+.venv/bin/python scripts/audit.py demo.arrow --all-batches --column event --slice 7:3 \
+  --candidate wrong-mask.parquet --summary --diff-limit 5
+# expected exit 1, lean.diff.mismatch_count = 1, lean.diff.rows = [1]
+```
+
+In Python, compare a reference label column with predictions in the same order
+and Arrow type. Both inputs can be arrays or chunked arrays.
+
+```python
+import pyarrow as pa
+from scripts.audit import check_candidate
+
+labels = pa.chunked_array([[12, 20], [None, 22]], type=pa.int16())
+predictions = pa.array([12, None, 20, 22, None], type=pa.int16())
+report = check_candidate(labels, [], predictions, summary=True, diff_limit=2)
+assert report["lean"]["diff"] == {
+    "expected_length": 4, "actual_length": 5, "mismatch_count": 3, "rows": [1, 2]
+}
+```
 
 Use `--save case.json` to save a reproducer for `arrow-slice`.
 **Snapshots contain complete raw buffers, including masked bytes and rows outside
@@ -145,9 +187,10 @@ would break that promise by inserting any of those defaults.
 | [End-to-end theorem](Arrow/View.lean) | Once a view passes, every chain of slices keeps the same column, has in-bounds recursive accesses, and decodes to logical `drop` and `take`. |
 | [Cross-batch slicing](Arrow/Chunked.lean) | A global slice over separate buffers gives the same rows and null count after any change of chunk boundaries that preserves the input rows. |
 | [Producer comparison](Arrow/Compare.lean) | A match is equivalent to equality of all logical rows. A mismatch identifies the earliest difference, distinguishing a missing row from a present null. |
+| [Bounded diff](Arrow/Diff.lean) | The scan counts all unequal positions. It lists exactly the first N or all of them if fewer. Repartitioning either input preserves the report. |
 | [Missing data](Arrow/View.lean) | Replacing the bytes of a null binary slot alone cannot change the output of any slice. |
 | [Summary query](Arrow/NullCount.lean) | Counting unset validity bits gives exactly the null count of the logical result without decoding payload values. |
-| [Native differential tests](tests/pyarrow_diff.py) | PyArrow 27.0.0 matched on 3,312 Array and 1,746 ChunkedArray cases across 20 types, 31,056 output rows, 7,002 slice steps, 572 candidate comparisons and 36 file/batch/column checks. |
+| [Native differential tests](tests/pyarrow_diff.py) | PyArrow 27.0.0 matched on 3,312 Array and 1,746 ChunkedArray cases across 20 types, 31,056 output rows, 7,002 slice steps, 572 first-witness comparisons, 132 full diffs and 36 file/batch/column checks. A separate 4,097-row IPC-to-Parquet test verifies the count after renaming and rebatching. |
 
 Supported layouts are Boolean, signed and unsigned 8/16/32/64-bit integers,
 Binary, LargeBinary, List and LargeList at arbitrary nesting depth in Lean.

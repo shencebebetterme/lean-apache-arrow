@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression and rejection tests. No Python packages required."""
 
+import itertools
 import json
 import struct
 import subprocess
@@ -259,6 +260,94 @@ class TestCli(unittest.TestCase):
         self.assertEqual(results[1]["error"]["path"], "candidate.chunks[0]")
         for r in results[2:]:
             self.assertEqual(r["error"]["code"], "input")
+
+    def test_diff_preserves_first(self):
+        for name, status, indices, lengths in [
+            ("wrong-mask", 1, [1], (3, 3)),
+            ("matching-mask", 0, [], (3, 3)),
+            ("reordered", 1, [1, 2, 4], (4, 5)),
+        ]:
+            path = fixture(name)
+            for extra in [[], ["--trace"], ["--trace", "--summary"]]:
+                old = json.loads(invoke(path, *extra, status=status))
+                self.assertNotIn("diff", old)
+                for n in (0, 2, 2**63 - 1):
+                    report = json.loads(invoke(path, "--diff-limit", str(n), *extra, status=status))
+                    diff = report.pop("diff")
+                    self.assertEqual(report, old)
+                    self.assertEqual(diff, {
+                        "expected_length": lengths[0], "actual_length": lengths[1],
+                        "mismatch_count": len(indices), "rows": indices[:n],
+                    })
+
+    def test_diff_short_bool_sequences(self):
+        # Every ordered pair of sequences of length 0..3 over {null, false, true}.
+        def packed(rows):
+            validity = sum((v is not None) << i for i, v in enumerate(rows))
+            values = sum((v is True) << i for i, v in enumerate(rows))
+            return {"type": "bool", "length": len(rows),
+                    "validity": f"{validity:02x}", "data": f"{values:02x}"}
+
+        alphabet = [None, False, True]
+        words = [s for n in range(4) for s in itertools.product(alphabet, repeat=n)]
+        pairs = list(itertools.product(words, repeat=2))
+        cases = [
+            {"column": packed(x), "candidate": {"chunks": [packed(y[:1]), packed(()), packed(y[1:])]}}
+            for x, y in pairs
+        ]
+        missing = object()
+        for n in (0, 1, 3):
+            results = batch(cases, "--diff-limit", str(n), "--summary")
+            for (xs, ys), result in zip(pairs, results):
+                both = itertools.zip_longest(xs, ys, fillvalue=missing)
+                rows = [i for i, (x, y) in enumerate(both) if x != y]
+                self.assertEqual(result["diff"], {
+                    "expected_length": len(xs), "actual_length": len(ys),
+                    "mismatch_count": len(rows), "rows": rows[:n],
+                })
+                self.assertEqual(result["ok"], not rows)
+                if rows:
+                    k = rows[0]
+                    error = result["error"]
+                    self.assertEqual(error["row"], k)
+                    for side, seq in (("expected", xs), ("actual", ys)):
+                        meta = {"present": False}
+                        if k < len(seq):
+                            meta = {"present": True, "null": seq[k] is None}
+                        self.assertEqual(error[side], meta)
+
+    def test_diff_bad_options_and_jsonl_recovery(self):
+        for args in [(), ("-1",), ("1.0",), (str(2**63),), ("3", "--diff-limit", "2")]:
+            invoke("--diff-limit", *args, status=2)
+        source = {"column": binary([0, 1])}
+        invalid = [{**source, "candidate": c} for c in (
+            {"chunks": [binary([0, 1]), binary([0, 3])]},
+            {"column": binary([0, 1], width=8)},
+        )]
+        valid = {"chunks": [], "candidate": {"chunks": []}}
+        results = batch([source, *invalid, valid], "--diff-limit", "1")
+        self.assertEqual([r["error"]["code"] for r in results[:-1]],
+                         ["input", "offset_out_of_bounds", "layout_mismatch"])
+        for result in results[:-1]:
+            self.assertNotIn("diff", result)
+        self.assertTrue(results[-1]["matches"])
+        self.assertEqual(results[-1]["diff"]["mismatch_count"], 0)
+
+    def test_diff_large_and_bounded(self):
+        size = 2**16
+        def bits(byte):
+            return {"type": "bool", "length": size, "data": byte * (size // 8)}
+        cases = [
+            {"column": bits("00"), "candidate": {"column": bits("ff")}},
+            {"column": binary([0, size], data="ff" * size), "candidate": {"column": binary([0, 1])}},
+        ]
+        result, payload = batch(cases, "--diff-limit", "2", "--summary", "--trace")
+        self.assertEqual(result["diff"], {"expected_length": size, "actual_length": size,
+                                         "mismatch_count": size, "rows": [0, 1]})
+        for response in (result, payload):
+            self.assertLess(len(json.dumps(response)), 700)
+            for field in ("expected", "actual"):
+                self.assertNotIn("value", response["error"][field])
 
     def test_all_byte_bitmaps(self):
         inputs = [

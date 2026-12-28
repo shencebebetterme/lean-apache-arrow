@@ -51,6 +51,18 @@ lake exe arrow-slice examples/descending.json
 # 预期返回码 1。即使该槽为 null，倒序偏移仍然非法
 ```
 
+## 统计全部差异行
+
+[这个样本](examples/reordered.json)中，适配器交换了两行，又在末尾多写了一个 null。源切片为 `[12, 20, null, 22]`，候选列为 `[12, null, 20, 22, null]`。按位置比较，第 1、2、4 行均有差异。缺行与该行存在但值为 null 也算一次差异。
+
+```sh
+lake exe arrow-slice --summary --diff-limit 2 examples/reordered.json
+# 预期返回码 1，error.row = 1
+# diff = {"actual_length":5,"expected_length":4,"mismatch_count":3,"rows":[1,2]}
+```
+
+`--diff-limit N` 会统计**全部**差异，仅列出前 N 个行号，行号从切片结果的 0 开始。N 为 0 时列表为空，仍提供首个差异。两侧完全一致时计数为 0。[Lean 证明](Arrow/Diff.lean)覆盖两侧长度、差异总数、行号顺序及首个差异与默认模式相同的性质。两列可以各自重新分块。
+
 ## 对照真实数据
 
 ```sh
@@ -78,6 +90,28 @@ python3 scripts/replay.py
 # 预期返回码 1，定位到结果第 1 行
 ```
 
+把全量统计接入回归测试时，可以同时限定报告长度。加 `--summary` 可省略首行的值，适合包含长字符串或嵌套数据的列。
+
+```sh
+.venv/bin/python scripts/audit.py demo.arrow --all-batches --column event --slice 7:3 \
+  --candidate wrong-mask.parquet --summary --diff-limit 5
+# 预期返回码 1，lean.diff.mismatch_count = 1，lean.diff.rows = [1]
+```
+
+也可以在 Python 里直接核对按相同顺序排列的标签列与预测列。两列须有相同的 Arrow 类型，均可使用 Array 或 ChunkedArray。
+
+```python
+import pyarrow as pa
+from scripts.audit import check_candidate
+
+labels = pa.chunked_array([[12, 20], [None, 22]], type=pa.int16())
+predictions = pa.array([12, None, 20, 22, None], type=pa.int16())
+report = check_candidate(labels, [], predictions, summary=True, diff_limit=2)
+assert report["lean"]["diff"] == {
+    "expected_length": 4, "actual_length": 5, "mismatch_count": 3, "rows": [1, 2]
+}
+```
+
 `--save case.json` 可导出离线复现样本。**样本包含完整原始缓冲区，包括 null 隐藏的内容和切片范围外的行，请勿直接分享真实业务数据。** 导出 JSON 和输出逻辑值会复制数据。形式化的零拷贝性质只针对切片步骤。
 
 ## DuckDB 实测 · 行数相同，内容却已改变
@@ -101,7 +135,7 @@ python3 scripts/replay.py
 - [主定理](Arrow/View.lean)把校验成功、任意多次切片复用同一列、嵌套访问全部界内、与列表 `drop` 和 `take` 操作结果相等联系起来。还证明了只改变一个 null 槽隐藏的字节不会影响任意切片的输出。
 - [校验器](Arrow/Segments.lean)只扫描相邻偏移，Lean 证明它与所有偏移全局有序、非负且界内的条件等价。[统计定理](Arrow/NullCount.lean)证明只统计有效性位图的零位就能得到逻辑结果的 null 个数。
 - [跨批次证明](Arrow/Chunked.lean)覆盖先把全局切片分配给各块、再按顺序拼接的做法。只要原始逻辑行相同，重划数据块边界不会改变切片结果和 null 数。
-- [PyArrow 27.0.0 差分测试](tests/pyarrow_diff.py)覆盖 20 种类型组合、3,312 个 Array 和 1,746 个 ChunkedArray 案例、31,056 个输出行、7,002 个切片步骤、572 组候选输出比较和 36 组文件批次列对照。
+- [PyArrow 27.0.0 差分测试](tests/pyarrow_diff.py)覆盖 20 种类型组合、3,312 个 Array 和 1,746 个 ChunkedArray 案例、31,056 个输出行、7,002 个切片步骤、572 组首个差异比较、132 组完整差异报告和 36 组文件批次列对照。另用 4,097 行的 IPC 转 Parquet 测试验证输出列改名和重新分块后的差异总数。
 - 适用范围包括小端布尔列、有符号或无符号的 8/16/32/64 位整数、Binary、LargeBinary、任意层 List 和 LargeList。字符串只对照 UTF-8 字节。证明从 Lean 内的不可变缓冲区开始，未覆盖 Python 或 C++ 实现、内存生命周期、文件解析、UTF-8 合法性和完整 Arrow 规范。
 
 只运行 Lean、内核重放和命令行回归测试可使用 `scripts/check.sh`。加 `--pyarrow` 运行上游实测。可用 `python3 scripts/replay.py` 通过 Nanoda 独立检查已导出的定理。

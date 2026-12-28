@@ -163,7 +163,7 @@ private def parseSource (j : Json) (extra : List String) : Except String Source 
     let v ← (parseColumn (← j.getObjVal? "column") 64).mapError ("column: " ++ ·)
     return .single v
 
-private def parse (src : String) : Except String (Source × Plan × Option Source) := do
+private def parse (src : String) (needsCandidate : Bool) : Except String (Source × Plan × Option Source) := do
   let j ← parseJson src
   let obj ← j.getObj?
   let slices := (obj.get? "slices").getD (.arr #[])
@@ -172,6 +172,7 @@ private def parse (src : String) : Except String (Source × Plan × Option Sourc
   if let some other := obj.get? "candidate" then
     let candidate ← (parseSource other []).mapError ("candidate: " ++ ·)
     return (source, plan, some candidate)
+  if needsCandidate then throw "--diff-limit requires a candidate"
   return (source, plan, none)
 
 private def hex (data : List UInt8) : String :=
@@ -260,32 +261,43 @@ private def reportSide (cs : Chunked) (idx : Nat) (entry : Option Cell)
     if !summary then fields := ("value", toValue v) :: fields
   return Json.mkObj fields
 
+private def diffFields (result : DiffReport) : Json := Json.mkObj [
+  ("expected_length", result.expectedLength), ("actual_length", result.actualLength),
+  ("mismatch_count", result.mismatchCount), ("rows", toJson result.rows)]
+
 /-- A comparison always reads both logical results. Reveal row contents only on request. -/
 private def compareResults (source : Source) (steps : Plan) (candidate : Source)
-    (summary trace : Bool) : Except Json Json := do
+    (summary trace : Bool) (diffLimit : Option Nat) : Except Json (Bool × Json) := do
   let x ← asChunks "" source
   let y ← asChunks "candidate." candidate
   if let (some a, some b) := (x.parts.head?, y.parts.head?) then
     unless sameLayout a.view.column b.view.column do
       throw (Json.mkObj [("code", "layout_mismatch"), ("message", "incompatible candidate layout")])
-  match x.compareSlice steps y with
+  let (first, extra) : Option Difference × List (String × Json) := match diffLimit with
+    | none => (x.compareSlice steps y, [])
+    | some limit =>
+      let result := x.diffSlice steps y limit
+      (result.first, [("diff", diffFields result)])
+  match first with
   | none =>
-    return Json.mkObj [("ok", true), ("matches", true), ("length", y.length),
-      ("null_count", y.nullCount)]
+    return (true, Json.mkObj ([("ok", (true : Json)), ("matches", true), ("length", y.length),
+      ("null_count", y.nullCount)] ++ extra))
   | some d =>
-    throw (Json.mkObj [("code", "row_mismatch"), ("row", d.index),
+    let err := Json.mkObj [("code", "row_mismatch"), ("row", d.index),
       ("message", s!"first mismatch at result row {d.index}"),
       ("expected", reportSide (x.slice steps) d.index d.expected summary trace),
-      ("actual", reportSide y d.index d.actual summary trace)])
+      ("actual", reportSide y d.index d.actual summary trace)]
+    return (false, Json.mkObj ([("ok", (false : Json)), ("error", err)] ++ extra))
 
-/-- Validate the complete declared snapshot before taking any subview. -/
-def run (src : String) (summary trace : Bool) : Bool × Json :=
-  match parse src with
+/-- Validate the complete declared snapshot before taking any subview.
+    An explicit limit requests a full comparison, including when the limit is zero. -/
+def runWithDiff (src : String) (summary trace : Bool) (diffLimit : Option Nat) : Bool × Json :=
+  match parse src diffLimit.isSome with
   | .error e => (false, failure (Json.mkObj [("code", "input"), ("message", e)]))
   | .ok (source, steps, some candidate) =>
-    match compareResults source steps candidate summary trace with
+    match compareResults source steps candidate summary trace diffLimit with
     | .error e => (false, failure e)
-    | .ok report => (true, report)
+    | .ok report => report
   | .ok (.chunks views, steps, none) =>
     match checkChunks "" views with
     | .error err => (false, failure err)
@@ -301,5 +313,9 @@ def run (src : String) (summary trace : Bool) : Bool × Json :=
       if !summary then fields := ("values", Json.arr (result.decode.map toValue).toArray) :: fields
       if trace then fields := ("trace", Json.arr (w.collect (traceRow result.view.column)).toArray) :: fields
       return (true, Json.mkObj fields)
+
+/-- Default to an early exit at the first unequal row. -/
+def run (src : String) (summary trace : Bool) : Bool × Json :=
+  runWithDiff src summary trace none
 
 end Arrow.Snapshot

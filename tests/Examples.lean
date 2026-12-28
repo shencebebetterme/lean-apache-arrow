@@ -41,3 +41,19 @@ example : (Chunked.mk [expected]).compareSlice [] ⟨[candidate]⟩ =
 -- The same data split into two descriptors passes value comparison.
 example : (Chunked.mk [expected]).compareSlice []
     ⟨[expected.slice [⟨0, 1⟩], expected.slice [⟨1, 2⟩]]⟩ = none := by rfl
+
+-- The scan distinguishes a valid empty binary value from null. Two missing
+-- rows at the end still count, including when the absent value was null.
+private def xs : List Cell := [.null, .binary [], .integer 5, .list [], .null]
+private def ys : List Cell := [.null, .null, .integer 5]
+
+example : diffRows xs ys 2 = ⟨5, 3, 3, [1, 3], some ⟨1, some (.binary []), some .null⟩⟩ := by rfl
+example : (diffRows ys xs 10).rows = [1, 3, 4] := by rfl
+example : (diffRows [] [.null] 0).first = some ⟨0, none, some .null⟩ := by rfl
+example : (diffRows [] [] 42).mismatchCount = 0 := by rfl
+
+-- Changing chunk boundaries leaves the full diff unchanged.
+example : (Chunked.mk [expected]).diffSlice []
+    ⟨[expected.slice [⟨0, 1⟩], expected.slice [⟨1, 2⟩]]⟩ 10 = ⟨3, 3, 0, [], none⟩ := by rfl
+example : (Chunked.mk [expected]).diffSlice [] ⟨[candidate]⟩ 0 =
+    ⟨3, 3, 1, [], some ⟨1, some .null, some (.binary [])⟩⟩ := by rfl

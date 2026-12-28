@@ -20,6 +20,15 @@ import Lean
 #print axioms Arrow.Chunked.rechunk_invariant
 #print axioms Arrow.Chunked.compareSlice_iff
 #print axioms Arrow.Chunked.compareSlice_witness
+#print axioms Arrow.mem_mismatchRows
+#print axioms Arrow.tail_mem_mismatchRows
+#print axioms Arrow.mismatchRows_strict
+#print axioms Arrow.Chunked.diffSlice_eq
+#print axioms Arrow.Chunked.diffSlice_first
+#print axioms Arrow.Chunked.diffSlice_zero_iff
+#print axioms Arrow.Chunked.diffSlice_rows_length
+#print axioms Arrow.Chunked.diffSlice_count_bounds
+#print axioms Arrow.Chunked.diffSlice_rechunk
 
 open Lean in
 run_cmd do
