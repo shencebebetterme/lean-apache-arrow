@@ -7,6 +7,8 @@ adapter can return the right number of rows while quietly turning a null into an
 empty string. Lean Arrow gives engineers a reference reader for raw buffers and
 a theorem explaining when a metadata-only slice preserves the logical values.
 
+![Validity crosses a byte boundary. Physical slot 8 is null over two hidden bytes. Slot 9 is valid and empty.](docs/validity-boundary.svg)
+
 ## Reproduce the boundary case
 
 With [Elan](https://github.com/leanprover/elan) on your path, run from this directory.
