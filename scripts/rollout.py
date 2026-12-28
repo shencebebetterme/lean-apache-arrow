@@ -88,10 +88,26 @@ def summarize(result):
     return {**{k: v for k, v in result.items() if k != "affected_ids"}, "first_id": ids[0] if ids else None}
 
 
-def run(path, variant, output, *, proofs=False, check=None):
+def replacement(raw, rows, names, model, variant):
+    """Check the measured candidate column by ID before using it as a reference slot."""
+    other, order = validate(pq.read_table(pa.BufferReader(raw), filters=[("variant", "=", variant)]))
+    if model not in names or order != names or len(rows) != len(other):
+        raise ValueError("incompatible model order or row count for the replacement")
+    slot = names.index(model)
+    records = []
+    for old, new in zip(rows, other, strict=True):
+        if (any(old[k] != new[k] for k in ("sample_id", "gold", "choices", "baseline"))
+                or deployed(old, [slot]) != new["candidate"]):
+            raise ValueError("the alternative variant does not replace exactly the specified model")
+        records.append((new["sample_id"], new["candidate"][slot]))
+    return slot, records
+
+
+def run(path, variant, output, *, proofs=False, check=None, substitute=None):
     raw = path.read_bytes()
     table = pq.read_table(pa.BufferReader(raw), filters=[("variant", "=", variant)])
     rows, names = validate(table)
+    measured = replacement(raw, rows, names, *substitute) if substitute else None
     if check is not None and (len(set(check)) != len(check) or not set(check).issubset(names)):
         raise ValueError("choose distinct model names from the panel")
     proposals = evaluate(table, rows, names)
@@ -116,8 +132,10 @@ def run(path, variant, output, *, proofs=False, check=None):
     if check is not None:
         mask = sum(1 << names.index(name) for name in check)
         report["checked"] = summarize(external[mask])
+    if measured:
+        report["replacement"] = {"model": substitute[0], "variant": substitute[1], "slot": measured[0]}
     if proofs:
-        report["certificate"] = certify(rows, names, entries, clean, least, output / "proof")
+        report["certificate"] = certify(rows, names, entries, clean, least, output / "proof", substitute=measured)
     (output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
@@ -128,12 +146,14 @@ def main():
     parser.add_argument("--variant", required=True)
     parser.add_argument("--check", nargs="*", metavar="MODEL",
                         help="exit 1 for new unanimous errors after restoring these models, empty checks all defaults")
+    parser.add_argument("--substitute", nargs=2, metavar=("MODEL", "VARIANT"),
+                        help="verify a variant implementing one restored column with a third configuration")
     parser.add_argument("--certify", action="store_true", help="verify all policies with Lean and Nanoda")
     parser.add_argument("--output", type=Path, help="new private directory for the policy table and proof")
     args = parser.parse_args()
 
     def audit(out):
-        return run(args.path, args.variant, out, proofs=args.certify, check=args.check)
+        return run(args.path, args.variant, out, proofs=args.certify, check=args.check, substitute=args.substitute)
 
     try:
         if args.output:

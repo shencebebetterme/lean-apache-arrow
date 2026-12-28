@@ -6,6 +6,8 @@ can remove an error on one request and make a different error unanimous
 on another. Test the entire proposed deployment.
 
 Start with a labeled question matrix from [the model audit](arc.md).
+The [ORT case](../examples/ort/README.md) includes the nine measured
+answer columns in this repository.
 Each model contributes two choices per question. A plan restores the
 baseline configuration for a subset of the models. Every other model
 keeps the candidate configuration. **One plan applies to all questions.**
@@ -33,6 +35,11 @@ criterion says nothing about the quality of a different request stream.
   for all models. This flag exits 1 if that plan introduces any new
   unanimous error. Without the flag, a complete analysis exits 0. Invalid
   inputs and failed proofs exit 2. Use a new directory for each output.
+* `--substitute MODEL VARIANT` checks a third measured configuration
+  against one reference column by question ID. All other models in
+  that variant must keep their candidate answers. With `--certify`,
+  [Substitution](../Arrow/Substitution.lean) checks every measured pair
+  and the complete ordered ID list.
 
 The input must have one to eight distinct, consistently ordered models,
 unique nonnegative signed 64-bit IDs and integer labels in range for

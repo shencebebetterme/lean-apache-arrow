@@ -47,5 +47,7 @@ jobs:
         run: python3 tests/arc_diff.py
       - name: Check every model rollback and certify all minimum solutions
         run: python3 tests/rollout_diff.py
+      - name: Replay the nine measured ORT columns and all sixteen policies
+        run: python3 tests/ort_diff.py --certify
       - name: Replay exported theorem proofs with Nanoda
         run: python3 scripts/replay.py

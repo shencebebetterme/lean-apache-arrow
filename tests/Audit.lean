@@ -173,6 +173,8 @@ import Lean
 #print axioms Arrow.Panel.Replay.Rollout.optimal_iff
 #print axioms Arrow.Panel.Replay.Rollout.risk_at
 #print axioms Arrow.Panel.Replay.Rollout.default_ids
+#print axioms Arrow.Panel.Replay.Rollout.in_reference
+#print axioms Arrow.Panel.Replay.Rollout.reference_ids
 #print axioms Arrow.Panel.outcome_mixed
 #print axioms Arrow.Panel.same_choice_stable
 #print axioms Arrow.Panel.Replay.Question.partition

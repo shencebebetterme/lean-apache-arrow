@@ -22,6 +22,21 @@ lake build
 加上 `--certify DIR` 即可生成可独立回放的 Lean 证明，覆盖所有分区以及完整的差异行清单。
 Python 命令的 `--save-take order.arrow` 可以[导出唯一的重排行号](docs/keyed.md#restore-the-candidates-source-order)，让 PyArrow 按原表 ID 顺序恢复整个候选表。重排会保留已写错的预测值。
 
+### 单模型修复也会引入新的全体一致错误
+
+ARC-Challenge 第 746 行正确答案为 B。默认 ONNX Runtime 优化下，Qwen2.5 选 B，其余三个模型都选 D。仅为 Qwen 关闭 `DivMulFusion` 和 `MatMulScaleFusion`，它恢复参考路径的 D，四个模型反而一致选错。
+
+仓库内有[九列实测选项](examples/ort/README.md)，无需权重即可重放。相对关闭全部图优化的参考，默认配置在 3,548 题中新增 23 道一致错误。仅改 Qwen 消除 20 道，保留 3 道，又引入 8 道。Lean 证明全部 16 种固定配置组合的精确问题 ID 以及最小解。这里的代价是改配置的模型数。该实验中最少需调整 Qwen2.5、Helium、Granite 三个模型，Qwen3 保持默认。这个结论限于实测选项和给定规则，不能据此推断未来准确率。
+
+```sh
+lake build
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-duckdb.txt
+.venv/bin/python scripts/ort_panel.py --require-stable joint --certify --output arc-run
+# 仅改 Qwen 仍有 11 道新增一致错误，下面的命令预期退出 1。
+.venv/bin/python scripts/ort_panel.py --reject-new-wrong-consensus qwen-only
+```
+
 ### 同一道题，一个模型答对了，另一个却改错了
 
 [ARC-Challenge 第 11 行](docs/arc.md)的正确选项是 A。切换 INT8 计算路径后，Qwen2.5 从 A 改成 D，Qwen3 从 D 改成 A。两侧总共都答对一次。3,548 道题中，**222 道**出现这种一得一失，另有 99 道两个模型从一致选择改成另一个一致选择。仅按各子集内的行号连接会得到 5,892 对记录。

@@ -12,6 +12,7 @@ ROOTS = ["RolloutCase." + name for name in (
     "enumerated", "allChoices", "affected", "passingPlans", "minimumPlans",
     "gate", "optimum", "unguarded",
 )]
+MEASURED = ["RolloutCase." + name for name in ("measured", "alignment", "measurement")]
 
 
 def literal(items):
@@ -22,9 +23,10 @@ def numbers(values):
     return literal(map(panel.natural, values))
 
 
-def render(rows, n, entries, clean, minimum):
+def render(rows, n, entries, clean, minimum, substitute=None):
     base = panel.render(rows, n, consensus=True).decode()
-    base = base.replace("import Arrow.Consensus", "import Arrow.Rollout", 1)
+    dependency = "Arrow.Substitution" if substitute else "Arrow.Rollout"
+    base = base.replace("import Arrow.Consensus", "import " + dependency, 1)
     table = literal(f"({numbers(p)}, {numbers(ids)})" for p, ids in entries)
     success, least = (literal(map(numbers, group)) for group in (clean, minimum))
     evidence = f"""
@@ -74,9 +76,25 @@ theorem unguarded : ([], risks) ∈ proposals := by
 #print axioms affected
 #print axioms optimum
 #print axioms unguarded
-end RolloutCase
 """
-    return (base + evidence).encode()
+    if substitute:
+        slot, records = substitute
+        pairs = literal(f"({panel.natural(i)}, {panel.natural(v)})" for i, v in records)
+        evidence += f"""
+def replacement : List (Nat × Nat) := {pairs}
+theorem measured : referenceColumn {panel.natural(slot)} matrix.rows = replacement := by decide +kernel
+theorem alignment : replacement.map Prod.fst = matrix.rows.map Question.id := by
+  rw [← measured]
+  exact reference_ids verified (by decide)
+theorem measurement (key choice : Nat) :
+    (key, choice) ∈ replacement ↔ ∃ q ∈ matrix.rows, q.id = key ∧
+      ∃ d, q.decisions[{slot}]? = some d ∧ d.baseline = choice := by
+  rw [← measured]
+  exact in_reference _ _ _ _
+#print axioms alignment
+#print axioms measurement
+"""
+    return (base + evidence + "end RolloutCase\n").encode()
 
 
 def check_terms(terms, width, expected, clean, minimum):
@@ -127,12 +145,32 @@ def check_terms(terms, width, expected, clean, minimum):
             raise ValueError(f"wrong exported {field} list")
 
 
-def certify(rows, names, entries, clean, minimum, output):
+def check_measured(terms, slot, expected):
+    ty, lhs, rhs = terms.call(terms.types["RolloutCase", "measured"], "Eq", 3)
+    pairs = ("Prod", "Nat", "Nat")
+    terms.type_expr(ty, ("List", pairs))
+    terms.call(rhs, "RolloutCase.replacement")
+    model, rows = terms.call(lhs, "Arrow.Panel.Replay.Rollout.referenceColumn", 2)
+    matrix, = terms.call(rows, "Arrow.Panel.Replay.Block.rows", 1)
+    terms.call(matrix, "PanelCase.matrix")
+    actual = []
+    for pair in terms.sequence(terms.values["RolloutCase", "replacement"], pairs):
+        left, right, key, choice = terms.call(pair, "Prod.mk", 4)
+        terms.call(left, "Nat")
+        terms.call(right, "Nat")
+        actual.append((terms.natural(key), terms.natural(choice)))
+    if terms.natural(model) != slot or actual != expected:
+        raise ValueError("the exported replacement column differs from the measured choices")
+
+
+def certify(rows, names, entries, clean, minimum, output, *, substitute=None):
     if output.exists():
         raise ValueError("the proof folder must be new")
     n = len(names)
-    proof = render(rows, n, entries, clean, minimum)
+    proof = render(rows, n, entries, clean, minimum, substitute)
     roots = [*panel.ROOTS, *panel.CONSENSUS_ROOTS, *ROOTS]
+    if substitute:
+        roots.extend(MEASURED)
     totals = panel.counts(rows, n)
     patterns = panel.by_events(rows)
     risks = panel.wrong_ids(rows)
@@ -140,6 +178,8 @@ def certify(rows, names, entries, clean, minimum, output):
     def verify(stream):
         terms = panel.bind(stream, rows, n, totals, patterns, risks=risks)
         check_terms(terms, n, entries, clean, minimum)
+        if substitute:
+            check_measured(terms, *substitute)
 
     declarations = panel.check_proof(proof, roots, verify)
     record = {
@@ -150,6 +190,9 @@ def certify(rows, names, entries, clean, minimum, output):
         "roots": roots, "declarations": declarations,
         "proof_sha256": hashlib.sha256(proof).hexdigest(),
     }
+    if substitute:
+        record["replacement_slot"] = substitute[0]
+        record["exported_replacement_checked"] = True
     output.mkdir(mode=0o700)
     (output / "Proof.lean").write_bytes(proof)
     (output / "report.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")

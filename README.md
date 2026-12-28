@@ -30,6 +30,26 @@ exact assignment across all partitions, including every changed row.
 [Export the unique take vector](docs/keyed.md#restore-the-candidates-source-order)
 with `--save-take order.arrow` to restore a worker table in PyArrow.
 
+### A local optimization fix can introduce a shared mistake
+
+On ARC-Challenge question 746, Qwen2.5 answers B correctly with the
+default ONNX Runtime optimizations. Disabling two fusions restores its
+original D. The other three models already choose D. A service that
+skips human review on unanimous answers now accepts a mistake.
+
+[Replay the nine measured columns](examples/ort/README.md) without
+weights. The Qwen change removes 20 new unanimous errors, leaves 3
+and introduces 8 others. Lean verifies the exact IDs for all 16
+model configurations and proves which plans require the fewest
+model changes to remove every new shared error on this evaluation.
+
+```sh
+lake build
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-duckdb.txt
+.venv/bin/python scripts/ort_panel.py --require-stable joint --certify --output arc-run
+```
+
 ### One model gains a correct answer while another loses it
 
 On [ARC-Challenge row 11](docs/arc.md), the correct answer is A. In two
