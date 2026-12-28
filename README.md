@@ -48,6 +48,8 @@ lake build
 DuckDB, or point the gate at your own generated `List<int32>` column.
 `--certify` checks the complete list of earliest divergences and both
 token totals, including empty sequences and missing suffixes.
+The [100,000-request stress test](docs/tokens.md#a-large-writeback-with-identical-totals)
+finds **101 changed sequences** despite identical totals of 1,599,925 tokens.
 
 ### An ONNX writeback with identical class counts
 

@@ -33,6 +33,8 @@ jobs:
         run: python3 scripts/duckdb_demo.py
       - name: Compare a million shuffled IDs across eight Parquet partitions
         run: python3 scripts/keyed_scale.py --rows 1000000 --partitions 8
+      - name: Compare 100,000 shuffled token sequences with identical total token counts
+        run: python3 scripts/keyed_scale.py --tokens --rows 100000 --partitions 8
       - name: Replay matching and stale ONNX writebacks against PyArrow and DuckDB
         run: python3 scripts/inference_demo.py --certify
       - name: Check all first-token divergences in two generation exports with Lean and DuckDB

@@ -49,6 +49,12 @@ python3 scripts/certify.py --by-id --tokens generation-proof/snapshot.json --out
 
 检查自己的数据可重复指定 `--candidate`，也可用 `--candidate-id request_id` 改候选列名。`lean.tokens.first` 给出按原表顺序首次发生变化的请求，`index` 从 0 开始。`--trace` 展示差异 token 及首处物理字节区间，`--summary` 隐藏 ID 和 token 值。显示上限只限制原生报告。证书文件始终含完整差异与原始字节，独立回放命令也会输出每条变化的 ID 和 token。请使用新建的私有目录。[输入约定、切片示例与证明](docs/tokens.md)。
 
+还可运行[十万请求压力测试](docs/tokens.md#a-large-writeback-with-identical-totals)。两边都是 1,599,925 个 token，但 34 条少了末尾 token，34 条多了一个，另有 33 条发生替换。Lean 可执行程序、PyArrow 和 DuckDB 找回全部 101 个首次分歧。该压力测试不生成具体证明。
+
+```sh
+.venv/bin/python scripts/keyed_scale.py --tokens --rows 100000 --partitions 8
+```
+
 ### 用真正的 ONNX 推理输出复现错位
 
 [可重放案例](docs/inference.md)在 CPU 上训练并运行小型分类器，使用 [UCI Wine 公开数据](https://archive.ics.uci.edu/dataset/109/wine)（CC BY 4.0）。两组 Parquet 输出含相同的 130 个留出样本，三类预测的计数均为 38、55、37，各有 128 行换位。

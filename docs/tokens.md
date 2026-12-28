@@ -181,6 +181,22 @@ the same logical values with a different Parquet writer may change them.
 | raw.parquet | `729d9835beeb50fd119939075ee27490e175ee1b8f8d011101bbe098a6ec2f02` |
 | repaired.parquet | `b48be81a903d8e48793d3e94bdde0b94eb9edb751b58a172e2a7e8f04f6a31a1` |
 
+## A large writeback with identical totals
+
+```sh
+.venv/bin/python scripts/keyed_scale.py --tokens --rows 100000 --partitions 8
+```
+
+This [synthetic Parquet test](../scripts/keyed_scale.py) assigns integer IDs
+above 2⁵³ and generation lengths from 1 through 31. Eight worker partitions
+write their rows in reverse order. Of 100,000 requests, 99,992 move.
+Both sides have **1,599,925 tokens**, yet 101 sequences change. The 34
+shorter prefixes and 34 extra suffixes cancel in the aggregate. Another
+33 substitutions leave lengths unchanged. The native checker, PyArrow
+and DuckDB compare all changed positions, lengths, event kinds and first
+divergences. The test also checks the original worker row against the
+partition schedule. It runs without generating a concrete proof.
+
 ## Proof scope
 
 The 15 roots comprise seven [ID comparison theorems](keyed.md#what-the-certificate-proves)
