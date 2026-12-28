@@ -29,6 +29,12 @@ lake exe arrow-slice --trace examples/wrong-mask.json
 # 预期返回码 1，row_mismatch，expected.value 为 null，actual.value 为空字符串
 ```
 
+把候选位图从 `07` 改成 `05`，用 [matching-mask.json](examples/matching-mask.json) 再运行一次。候选输出省去了 null 对应的两个隐藏字节，三个逻辑值仍完全匹配。
+
+```sh
+lake exe arrow-slice --trace examples/matching-mask.json
+```
+
 ```sh
 lake exe arrow-slice --summary examples/binary.json
 # 只读位图统计结果中的 null 个数，这里是 1

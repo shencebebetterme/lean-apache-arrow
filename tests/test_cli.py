@@ -209,6 +209,12 @@ class TestCli(unittest.TestCase):
 
     def test_candidate_null_vs_empty(self):
         path = fixture("wrong-mask")
+        corrected = fixture("matching-mask")
+        expected = json.loads(path.read_text())
+        expected["candidate"]["column"]["validity"] = "05"
+        self.assertEqual(json.loads(corrected.read_text()), expected)
+        self.assertEqual(json.loads(invoke("--trace", corrected)),
+                         {"ok": True, "matches": True, "length": 3, "null_count": 1})
         result = json.loads(invoke("--trace", path, status=1))
         error = result["error"]
         self.assertEqual(error["code"], "row_mismatch")

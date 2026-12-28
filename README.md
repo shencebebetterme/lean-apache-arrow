@@ -41,6 +41,12 @@ lake exe arrow-slice --trace examples/wrong-mask.json
 # expected exit 1 with row_mismatch, expected.value = null, actual.value = ""
 ```
 
+Change only the candidate validity byte from `07` to `05` in the [matching snapshot](examples/matching-mask.json). The compact representation omits the two hidden bytes under null. All three logical values still match.
+
+```sh
+lake exe arrow-slice --trace examples/matching-mask.json
+```
+
 More fixtures cover aggregate queries, nested children, cross-batch selection
 and incorrectly ordered offsets.
 
