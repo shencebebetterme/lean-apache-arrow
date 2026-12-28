@@ -152,10 +152,13 @@ new directory for every audit.
   thread budget. `--workers` simulates delivery queues with a different
   phase for each table. Set it to 1 to keep file order. Reordering is
   deterministic so a failure can be reproduced.
+* [`--against PRIOR/questions.parquet`](arc-drift.md) also compares both
+  sets of choices with an earlier run by question and model name. Model
+  columns and input files can arrive in different orders.
 * `--require-stable` names candidate paths that must preserve **every**
-  choice. Exit 0 indicates a completed audit, 1 a violated stability
-  requirement with a complete result, 2 invalid input or a failed
-  comparison or proof. A measured change is allowed by default.
+  choice. Exit 0 indicates a completed audit, 1 a failed comparison
+  with a complete result, 2 invalid input, an internal disagreement
+  or a failed proof. A measured change is allowed by default.
 
 On the six measured Parquet files in this example, each had 28 row groups.
 Splitting them into batches of at most 61 rows yielded 498 Arrow views,
@@ -206,9 +209,10 @@ mixed, all changed, opposing results and the five agreement categories.
 The [generator](../scripts/certify_panel.py) sorts by sample ID, checks
 blocks of 64 with `decide +kernel` and joins them using `Verified.concat`.
 An ID repeated across a block boundary fails.
-[AgreementCounts](../Arrow/AgreementCounts.lean) proves that each group of
-counts partitions the questions for every nonempty set of models. Opposing
-changes can only occur with disagreement on both paths.
+[AgreementCounts](../Arrow/AgreementCounts.lean) proves two partitions
+for every nonempty set of models. The three change categories sum to the
+number of questions, as do the five agreement categories. Opposing changes
+can only occur with disagreement on both paths.
 
 [Patterns](../Arrow/Patterns.lean) proves one statement for every possible
 sequence of model events. `PanelCase.patternIds` equates the exact ID list

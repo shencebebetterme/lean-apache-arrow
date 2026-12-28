@@ -37,6 +37,8 @@ lake env lean -DwarningAsError=true examples/ArcAgreement.lean
 
 这份[两行证明](examples/ArcAgreement.lean)从带位图和非零偏移的 Arrow 缓冲区开始，确认 12 个预测来源位置、六次改选和每个模型不变的总答对数。选项来自实测，分片送达顺序为模拟。ID 和预测成对切片并重排时，[通用定理](Arrow/DeliveryOrder.lean)同时保证联结的接受或拒绝结论与全部逻辑结果不变。
 
+[另一个负对照](docs/arc-drift.md)将 Qwen2.5 在相邻两题 1857 和 1858 上答错的 C、D 人为对调。准确率、选项频数、每个模型的对错、所有变化组合中的完整 ID 列表都保持不变。`--against PRIOR/questions.parquet` 通过模型名和题目 ID 比对两轮原始选项，仍找到了两处变化。模型列和分片可独立重排。
+
 将两个仓库放在同一目录，按下列命令[重放实测证据](docs/arc.md#replay-without-weights)，无需权重。
 
 ```sh

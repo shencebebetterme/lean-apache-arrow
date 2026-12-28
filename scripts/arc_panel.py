@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 
 import duckdb
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 if __package__:
@@ -209,8 +210,73 @@ def bind_runs(result, inputs, lanes, questions, verify, summaries):
             raise ValueError(f"{name}: variants disagree on the prompt or answer encoding")
 
 
+def against(path: Path, observed: pa.Table, models: list[str], variants: list[str], destination: Path):
+    """Match a prior capture by variant, question and model, allowing a different file layout."""
+    fields = ["variant", "models", "sample_id", "split", "row", "choices", "gold", "baseline", "candidate"]
+    raw = path.read_bytes()
+    previous = pq.read_table(pa.BufferReader(raw), columns=fields, filters=[("variant", "in", variants)])
+    if not len(previous) or any(observed[name].type != previous[name].type for name in fields):
+        raise ValueError("expected matching question and decision fields in --against")
+    original = previous["models"][0].as_py()
+    if not original or len(original) != len(models) or set(original) != set(models):
+        raise ValueError("different or duplicate model names in --against")
+    order = [original.index(model) for model in models]
+    result = {"sha256": hashlib.sha256(raw).hexdigest(), "models": original, "take": order, "variants": {}}
+    differences = []
+    for lane in variants:
+        prior = previous.filter(pc.equal(previous["variant"], lane))
+        current = observed.filter(pc.equal(observed["variant"], lane))
+        if len(current) != len(prior):
+            raise ValueError(f"{lane}: different question counts in --against")
+        identity = ["sample_id", "split", "row", "choices", "gold"]
+        questions = {r["sample_id"]: r for r in current.select(identity).to_pylist()}
+        for r in prior.to_pylist():
+            if r["models"] != original or questions.get(r["sample_id"]) != {k: r[k] for k in identity}:
+                raise ValueError(f"{lane}: inconsistent question or model identity in --against")
+            for side in ("baseline", "candidate"):
+                values = r[side]
+                if (not values or len(values) != len(models)
+                        or any(v is None or v < 0 or v >= r["choices"] for v in values)):
+                    raise ValueError(f"{lane}: invalid choices in --against")
+        # Compare both slots of each named model, independently of the
+        # transition tags in the historical report. Reuse the real native
+        # ID join and Arrow take checks for these two captures as well.
+        slots = [(name, side) for name in models for side in ("baseline", "candidate")]
+        tracks = {}
+        for j, name in enumerate(models):
+            for side in ("baseline", "candidate"):
+                before = Decisions(prior["sample_id"], pc.list_element(prior[side], order[j]))
+                now = Decisions(current["sample_id"], pc.list_element(current[side], j))
+                tracks[f"{name}/{side}"] = Track(before, now)
+        gold = Decisions(current["sample_id"], current["gold"])
+        compared = check_panel(gold, tracks)["lean"]
+        first = None
+        count = 0
+        for row in compared["rows"]:
+            count += row["changed"]
+            if not row["changed"]:
+                continue
+            for (model, side), old, new in zip(slots, row["baseline"], row["candidate"], strict=True):
+                if old != new:
+                    key = {"sample_id": row["id"], "model": model, "side": side}
+                    first = first or key
+                    differences.append({"variant": lane, **key, "prior": old, "current": new})
+        result["variants"][lane] = {
+            "checked_choices": len(current) * len(slots), "different_choices": count,
+            "different_questions": len(current) - compared["stable"], "first": first,
+        }
+    schema = pa.schema([
+        ("variant", pa.string()), ("sample_id", observed["sample_id"].type), ("model", pa.string()),
+        ("side", pa.string()), ("prior", pa.int8()), ("current", pa.int8()),
+    ])
+    if len(differences) != sum(v["different_choices"] for v in result["variants"].values()):
+        raise ValueError("inconsistent number of historical choice differences")
+    pq.write_table(pa.Table.from_pylist(differences, schema=schema), destination)
+    return result
+
+
 def run(root, models, baseline, variants, out, *, jobs=4, workers=3, chunk=61, subset=False, proofs=False,
-        verify_runs=False, records=False):
+        verify_runs=False, records=False, reference=None):
     lanes = [baseline, *variants]
     if (not models or not variants or len(set(models)) != len(models) or len(set(lanes)) != len(lanes)
             or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) for name in [*models, *lanes])):
@@ -252,6 +318,8 @@ def run(root, models, baseline, variants, out, *, jobs=4, workers=3, chunk=61, s
             questions.extend(rows)
         bind_runs(result, inputs, lanes, questions, verify_runs, summaries)
         matrix = pa.Table.from_pylist(questions)
+        if reference is not None:
+            result["against"] = against(reference, matrix, models, variants, out / "differences.parquet")
         pq.write_table(matrix, out / "questions.parquet", row_group_size=128)
         db.register("matrix", matrix)
         db.execute("""
@@ -286,6 +354,7 @@ def main():
     parser.add_argument("--baseline", default="recode", help="reference path within each model")
     parser.add_argument("--variants", nargs="+", help="paths to compare, default raw and stock, or raw for records")
     parser.add_argument("--records", action="store_true", help="build Parquet projections from MODEL.bin records")
+    parser.add_argument("--against", type=Path, help="exit 1 for drift from a previous questions.parquet by model and ID")
     parser.add_argument("--require-stable", nargs="+", default=[], help="exit 1 for any changed choice on these paths")
     parser.add_argument("--jobs", type=int, default=4, help="parallel file readers (1 to 32)")
     parser.add_argument("--workers", type=int, default=3, help="simulate independent delivery queues (1 to 256)")
@@ -305,7 +374,7 @@ def main():
     def evaluate(out):
         return run(args.root, args.models, args.baseline, args.variants, out,
                    jobs=args.jobs, workers=args.workers, chunk=args.batch_size, subset=args.subset, proofs=args.certify,
-                   verify_runs=args.verify_runs, records=args.records)
+                   verify_runs=args.verify_runs, records=args.records, reference=args.against)
 
     try:
         if args.output:
@@ -317,7 +386,9 @@ def main():
     except (OSError, ValueError, RuntimeError, TypeError, LookupError, OverflowError, pa.ArrowException, duckdb.Error) as exc:
         parser.exit(2, f"arc panel: {exc}\n")
     print(json.dumps(result, indent=2))
-    return int(any(result["variants"][name]["stable"] != result["questions"] for name in args.require_stable))
+    unstable = any(result["variants"][name]["stable"] != result["questions"] for name in args.require_stable)
+    drift = args.against is not None and any(r["different_choices"] for r in result["against"]["variants"].values())
+    return int(unstable or drift)
 
 
 if __name__ == "__main__":

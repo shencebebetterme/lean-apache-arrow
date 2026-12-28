@@ -123,6 +123,10 @@ buffers, including hidden or out-of-window data.
   logical matrix, including rejection of null, duplicate or mismatched IDs.
   It requires rectangular input tables, with each ID and prediction
   column pair of equal length.
+* [ModelOrder](../Arrow/ModelOrder.lean) proves `named_delivery` for
+  [runs that also reorder models](arc-drift.md). If each model name
+  travels with its baseline and candidate, all named choices and the
+  per-question outcomes are preserved.
 * [PanelReplay](../Arrow/PanelReplay.lean) checks [concrete ARC
   certificates](arc.md#what-the-certificate-checks) with actual input
   choices and reported outcomes. [Patterns](../Arrow/Patterns.lean) proves

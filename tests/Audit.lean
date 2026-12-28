@@ -124,6 +124,11 @@ import Lean
 #print axioms Arrow.Panel.outcome_all
 #print axioms Arrow.Panel.new_choice_iff
 #print axioms Arrow.Panel.new_choice_all
+#print axioms Arrow.Panel.outcome_perm
+#print axioms Arrow.Panel.namedJoin_iff
+#print axioms Arrow.Panel.named_permutation
+#print axioms Arrow.Panel.outcome_logical
+#print axioms Arrow.Panel.named_delivery
 #print axioms Arrow.Delivery.rectangular_view
 #print axioms Arrow.Delivery.entries_view
 #print axioms Arrow.Delivery.storage

@@ -118,8 +118,8 @@ def write_records(root):
     (root / "proofs.json").write_text(json.dumps(manifest))
 
 
-def call(root, *flags, status=0, subset=True):
-    cmd = [sys.executable, ROOT / "scripts/arc_panel.py", root, "--models", *MODELS, "--batch-size", "3" if subset else "61"]
+def call(root, *flags, status=0, subset=True, models=MODELS):
+    cmd = [sys.executable, ROOT / "scripts/arc_panel.py", root, "--models", *models, "--batch-size", "3" if subset else "61"]
     if subset:
         cmd.append("--subset")
     result = subprocess.run([*cmd, *flags], capture_output=True, text=True, timeout=240, check=False)
@@ -313,6 +313,62 @@ class ArcPanel(unittest.TestCase):
             (root / "proofs.json").unlink()
             path.write_bytes(data[:2] + b"\x04" + data[3:])
             self.assertIn("invalid ARC", call(root, "--records", subset=False, status=2))
+
+    def test_historical_comparison(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, [*CASES, (0, "1000", "2000"), (0, "1000", "3000")])
+            original = call(root, "--output", root / "reference")
+            rows = pq.read_table(root / "reference/questions.parquet").to_pylist()[::-1]
+            history = root / "reverse.parquet"
+
+            def compare(data, status, *flags):
+                pq.write_table(pa.Table.from_pylist(data), history, row_group_size=3)
+                return call(root, "--workers", "1", "--against", history, *flags, status=status, models=MODELS[::-1])
+
+            current = compare(rows, 0, "--output", root / "match")
+            self.assertEqual(len(pq.read_table(root / "match/differences.parquet")), 0)
+            self.assertEqual(current["against"]["take"], [3, 2, 1, 0])
+            for lane in ("raw", "stock"):
+                self.assertEqual(current["against"]["variants"][lane], {
+                    "checked_choices": 80, "different_choices": 0, "different_questions": 0, "first": None,
+                })
+                # Reordering models preserves the per-question joint outcomes.
+                self.assertEqual(original["variants"][lane]["agreement"], current["variants"][lane]["agreement"])
+                self.assertEqual(original["variants"][lane]["changed_models"], current["variants"][lane]["changed_models"])
+
+            # A different wrong answer preserves the transition, group and score.
+            altered = [{**r, "baseline": list(r["baseline"])} for r in rows]
+            event = next(r for r in altered if r["variant"] == "raw" and r["sample_id"] == 6)
+            event["baseline"][0] = 0
+            observed = compare(altered, 1)["against"]["variants"]
+            self.assertEqual(observed["raw"], {
+                "checked_choices": 80, "different_choices": 1, "different_questions": 1,
+                "first": {"sample_id": 6, "model": MODELS[0], "side": "baseline"},
+            })
+            self.assertEqual(observed["stock"]["different_choices"], 0)
+            # Adjacent mistakes trade wrong answers. Even the individual
+            # transition membership and the model's choice histogram agree.
+            swapped = [{**r, "candidate": list(r["candidate"])} for r in rows]
+            a, b = [r for r in swapped if r["variant"] == "raw" and r["sample_id"] >= 8]
+            self.assertEqual(a["events"], b["events"])
+            a["candidate"][0], b["candidate"][0] = b["candidate"][0], a["candidate"][0]
+            report = compare(swapped, 1, "--output", root / "drift")
+            self.assertEqual(report["variants"], current["variants"])
+            differences = pq.read_table(root / "drift/differences.parquet").to_pylist()
+            self.assertEqual(differences, [
+                {"variant": "raw", "sample_id": i, "model": MODELS[0], "side": "candidate",
+                 "prior": a, "current": b} for i, a, b in [(8, 3, 2), (9, 2, 3)]
+            ])
+            self.assertEqual(report["against"]["variants"]["raw"], {
+                "checked_choices": 80, "different_choices": 2, "different_questions": 2,
+                "first": {"sample_id": 8, "model": MODELS[0], "side": "candidate"},
+            })
+            renamed = [{**r, "models": MODELS[::-1]} for r in rows]
+            self.assertGreater(compare(renamed, 1)["against"]["variants"]["raw"]["different_questions"], 0)
+            for change in ({"gold": 2}, {"models": ["a"]*4}, {"baseline": []}, {"candidate": [1, 2, 3, 4]}):
+                self.assertIn("arc panel:", compare([{**rows[0], **change}, *rows[1:]], 2))
+            self.assertIn("duplicate ID", compare([rows[1], *rows[1:]], 2))
 
     def test_reject_inconsistent_metadata(self):
         with TemporaryDirectory() as tmp:

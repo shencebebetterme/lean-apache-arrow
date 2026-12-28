@@ -30,11 +30,11 @@ exact assignment across all partitions, including every changed row.
 [Export the unique take vector](docs/keyed.md#restore-the-candidates-source-order)
 with `--save-take order.arrow` to restore a worker table in PyArrow.
 
-### The same question can improve one model and break another
+### One model gains a correct answer while another loses it
 
 On [ARC-Challenge row 11](docs/arc.md), the correct answer is A. In two
 captured INT8 runs, Qwen2.5 changes from A to D and Qwen3 from D to A.
-One answer stays correct in total. The two models exchange places.
+Each path has one correct answer, from a different model.
 
 Across 3,548 questions, the models change in opposite directions on
 **222**. They move together to a new unanimous choice on 99. Joining by
@@ -58,6 +58,10 @@ lake env lean -DwarningAsError=true examples/ArcAgreement.lean
 The [two-row proof](examples/ArcAgreement.lean) starts at sliced Arrow
 buffers and recovers all twelve worker positions. The answer labels
 come from the measured runs. The worker order is simulated.
+
+A [two-row swap](docs/arc-drift.md) preserves every question ID in every
+transition group. `--against PRIOR/questions.parquet` still finds the two
+wrong assignments, even when models and worker batches change order.
 
 Use [the Python adapter](docs/panel.md#pyarrow) for your own integer
 decision columns. It accepts independently ordered, sliced and chunked
