@@ -1,0 +1,101 @@
+# Snapshot protocol
+
+`arrow-slice` reads one JSON object by path or through standard input.
+`--jsonl` reads independent one-line objects on stdin and flushes one response
+per line. Use [the adapter](../scripts/audit.py) for Arrow IPC or Parquet files.
+
+```json
+{
+  "column": {
+    "type": "binary",
+    "length": 3,
+    "offset": 0,
+    "validity": "05",
+    "offsets": "00000000010000000300000003000000",
+    "data": "413f3f"
+  },
+  "slices": [[0, 3]]
+}
+```
+
+The result is `{"length":3,"null_count":1,"offset":0,"ok":true,"values":["41",null,""]}`.
+Hex encoding is case-insensitive on input and lowercase on output. There is no
+`0x` prefix or whitespace inside a hex string. Every byte occupies two hex digits.
+
+## Fields
+
+| Key | Interpretation |
+| --- | --- |
+| `column` | Required top-level array descriptor. |
+| `slices` | Optional sequence of `[start, count]` pairs, applied in order. Starts beyond the end return an empty view at the end. Excess counts are trimmed. Omission means no slices. |
+| `type` | Required on each descriptor. See the layouts below. |
+| `length` | Required number of slots in this view. |
+| `offset` | Physical slot index of the first row of this view, default 0. |
+| `validity` | Optional hex bitmap. Missing or null indicates all values are valid. When present, it must cover `offset + length` bits. |
+| `data` | Required hex values buffer for Boolean, integers and Binary layouts. |
+| `offsets` | Required little-endian signed integer buffer for Binary and List layouts. |
+| `child` | Required descriptor of the underlying child array for List layouts. |
+
+| Layout | Payload interpretation |
+| --- | --- |
+| `bool` | One bit per slot, least significant bit first. |
+| `int8`, `int16`, `int32`, `int64` | Signed, little-endian, two's complement. |
+| `uint8`, `uint16`, `uint32`, `uint64` | Unsigned, little-endian. |
+| `binary`, `large_binary` | Byte runs delimited by signed 32- or 64-bit offsets. |
+| `list`, `large_list` | Child runs delimited by signed 32- or 64-bit offsets relative to the child's logical beginning. |
+
+The input parser rejects unknown fields, duplicate decoded keys, odd-length
+hex strings, floats, exponents, negative numbers and integers above 2⁶³−1.
+At most 64 column nodes are accepted per nesting chain. This limit is specific
+to the adapter. Theorems quantify over arbitrary finite trees and natural-number
+requests. Output integers preserve all 64 bits as JSON integer literals. Use
+a parser with exact integers for values outside the safe JavaScript range.
+
+Visible boundaries run from `offset` through `offset + length`, inclusive.
+There must be a terminal offset even for an empty Binary or List view. The first
+offset may be positive and the terminal offset may fall before padding.
+Unused prefix or suffix offsets are ignored. Validation covers the **entire
+declared view and every declared child** before taking any requested slices.
+
+## Output
+
+A valid result has `ok`, `offset`, `length`, `null_count` and `values`.
+`--summary` omits `values` and counts only the top-level validity bits after
+validation. `--trace` adds one entry per selected row. Byte intervals and
+child intervals are half-open. `validity_bit` is `[byte, bit]` or null for an
+omitted bitmap. `physical_children` includes the child's own offset. Trace
+entries expose slot lengths, including lengths of masked spans.
+
+An invalid result has `ok: false` and `error` with a stable `code`, diagnostic
+`message` and, for layout failures, a `path` such as `column.child`.
+
+| Code | Reason |
+| --- | --- |
+| `input` | JSON, fields or hex encoding are invalid for the snapshot schema. |
+| `short_validity`, `short_bits`, `short_values`, `short_offsets` | Insufficient bytes for a declared bitmap or values/offsets buffer. |
+| `negative_offset` | A signed offset has its sign bit set. |
+| `offset_out_of_bounds` | A boundary exceeds the byte capacity or child length. |
+| `descending_offsets` | Adjacent boundaries decrease, including at a null slot. |
+
+Exit status is 0 for success, 1 for rejected single snapshots and 2 for bad
+command usage or file errors. JSONL reports each rejection inline and exits
+0 after a successful read to EOF.
+
+## Native adapter
+
+```sh
+.venv/bin/python scripts/audit.py INPUT --column NAME --batch 0 --slice 7:20 --trace
+```
+
+The adapter selects one batch by zero-based index. IPC files and streams use
+record batches as stored. Parquet and Feather v1 use PyArrow batches with a
+default maximum of 65,536 rows, adjustable by `--batch-size`. Feather v2 uses IPC.
+Strings and large strings use their physical binary layout. Unsupported types
+fail explicitly. The adapter calls PyArrow's full validation and then uses
+the original buffers for a snapshot. Formatted output compares the resulting
+view with PyArrow's metadata and values unless `--summary` is requested.
+
+Saving a reproducer is opt-in with `--save path.json`. The file is created
+exclusively with owner-only permissions on POSIX. Its contents include the
+original buffers even if only a small slice is queried. Avoid untrusted or
+very large inputs. JSON and hex conversion are for debugging bounded batches.

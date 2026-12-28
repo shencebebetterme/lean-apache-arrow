@@ -1,21 +1,90 @@
 # Lean Arrow
 
-A checked model of Apache Arrow array slices. A single validation of the original
-buffers supports any number of metadata-only slices. The resulting rows equal
-the logical column with the same sequence of `drop` and `take` operations.
+[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md)
 
-[Arrow.View.check_slice_decode](Arrow/View.lean) connects the executable check,
-unchanged storage, recursive address bounds and decoded values. The model covers
-Binary, LargeBinary, Boolean, signed and unsigned 8/16/32/64-bit integers, and
-recursively nested List and LargeList. A nonzero array offset changes the bitmap
-bit as well as the data or offsets address. A null list can hide many child rows.
+**Check a zero-copy slice down to its bitmap bit and byte range.** A column
+adapter can return the right number of rows while quietly turning a null into an
+empty string. Lean Arrow gives engineers a reference reader for raw buffers and
+a theorem explaining when a metadata-only slice preserves the logical values.
 
-Run `scripts/check.sh` with Lean 4.35.0 and Elan. The proofs use the Lean
-standard library. Concrete examples include a bit crossing a byte boundary,
-an empty value, a null with hidden bytes, a descending offset, and a sliced child.
+## Reproduce the boundary case
 
-This is a model of little-endian buffer snapshots following the
-[Arrow Columnar Format](https://arrow.apache.org/docs/format/Columnar.html)
-and [C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html).
-Proofs concern Lean values. Native pointer identity, lifetimes, concurrent writes,
-IPC parsing and the implementation of external runtimes are outside the claims.
+With [Elan](https://github.com/leanprover/elan) on your path, run from this directory.
+The pinned Lean 4.35.0 toolchain contains all Lean dependencies.
+
+```sh
+lake exe arrow-slice --trace examples/binary.json
+```
+
+The view starts at slot 5. Slicing first by `[1, 5]` and then by `[1, 3]` selects
+three rows across a bitmap byte boundary. The two validity bytes are `ff 06`.
+
+| Physical slot | Validity byte, bit | Byte range | Result |
+| ---: | ---: | --- | --- |
+| 7 | 0, 7 | [2, 3) | `"41"` is one byte, ASCII A |
+| 8 | 1, 0 | [3, 5) | `null` hides **two bytes** |
+| 9 | 1, 1 | [5, 5) | `""` is valid and empty |
+
+Reading the first three bits of the original bitmap would mark all three rows
+valid. Treating repeated offsets as null would discard the last row. The reader
+computes validity and length separately.
+
+```sh
+lake exe arrow-slice --summary examples/binary.json
+# {"length":3,"null_count":1,"offset":7,"ok":true}
+
+lake exe arrow-slice examples/nested.json
+# {"length":4,"null_count":1,"offset":0,"ok":true,"values":[[7,null],[],null,[-2,256]]}
+
+lake exe arrow-slice examples/descending.json
+# exits 1, descending_offsets at offset[1] > offset[2], even though slot 1 is null
+```
+
+## Check a real file
+
+The optional adapter accepts IPC files and streams, Feather, and Parquet.
+It compares Lean's output with PyArrow and checks native buffer addresses
+after each slice. Use it in a data pipeline regression test, during a reader
+migration, or to isolate a failing batch.
+
+```sh
+lake build
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-pyarrow.txt
+.venv/bin/python scripts/make_demo.py demo.arrow
+.venv/bin/python scripts/audit.py demo.arrow --column event --slice 6:5 --slice 1:3 --trace
+.venv/bin/python scripts/audit.py demo.arrow --batch 1 --column tokens --summary
+```
+
+Use `--save case.json` to save a reproducer for `arrow-slice`.
+**Snapshots contain complete raw buffers, including masked bytes and rows outside
+the slice.** Keep them private. The JSON transport copies bytes. Only the slice
+operation inside the model changes metadata alone.
+
+## What is established
+
+| Evidence | Result |
+| --- | --- |
+| [Layout checker](Arrow/Segments.lean) | A linear adjacency scan is equivalent to requiring every visible offset pair to be ordered, in range and nonnegative, with sufficient buffer coverage. |
+| [End-to-end theorem](Arrow/View.lean) | Once a view passes, every chain of slices keeps the same column, has in-bounds recursive accesses, and decodes to logical `drop` and `take`. |
+| [Missing data](Arrow/View.lean) | Replacing the bytes of a null binary slot alone cannot change the output of any slice. |
+| [Summary query](Arrow/NullCount.lean) | Counting unset validity bits gives exactly the null count of the logical result without decoding payload values. |
+| [Native differential tests](tests/pyarrow_diff.py) | PyArrow 27.0.0 matched on 3,312 cases across 20 types, 18,426 output rows, 5,040 address checks and 24 file/batch/column checks. |
+
+Supported layouts are Boolean, signed and unsigned 8/16/32/64-bit integers,
+Binary, LargeBinary, List and LargeList at arbitrary nesting depth in Lean.
+The adapter treats strings as UTF-8 bytes. See the [scope and specification
+mapping](docs/proofs.md) for precise assumptions. The claims cover immutable,
+little-endian Lean buffer snapshots. Native lifetimes, parser correctness,
+the PyArrow implementation and a full Arrow conformance audit are outside the proofs.
+
+## Verify locally
+
+```sh
+scripts/check.sh             # build, examples, axiom audit, kernel replay, CLI regressions
+scripts/check.sh --pyarrow   # also compare with PyArrow after the optional install above
+```
+
+The default checks need Bash, Elan and Python 3 with its standard library.
+The optional suite is exercised on Linux x86-64 with Python 3.13.
+Read [the proof guide](docs/proofs.md) to reuse the library in Lean.

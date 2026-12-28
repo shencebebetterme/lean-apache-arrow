@@ -1,0 +1,75 @@
+# Proof guide
+
+The model follows the regular layouts in [Arrow Columnar Format 1.5](https://arrow.apache.org/docs/format/Columnar.html)
+and the nonzero array offsets of the [C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html#c.ArrowArray.offset).
+The peer implementation in the tests is [PyArrow Array.slice](https://arrow.apache.org/docs/python/generated/pyarrow.Array.html#pyarrow.Array.slice).
+All theorem names below are in namespace `Arrow`.
+
+## The checked API
+
+```lean
+import Arrow
+open Arrow
+
+example (v : View) (checked : Checked) (ok : v.check = .ok checked) (plan : Plan) :
+    (checked.slice plan).decode = plan.logical (v.column.logical v.window) :=
+  (View.check_slice_decode ok plan).2.2
+```
+
+A [View](../Arrow/View.lean) pairs a physical column with a window. A
+successful `View.check` returns a `Checked` view carrying its layout proof.
+For a plan of relative requests, `Checked.slice` folds over metadata alone.
+Each step computes
+
+```text
+new_offset = offset + min(start, length)
+new_length = min(count, length - start)    // subtraction saturates at zero
+```
+
+The result retains the original column by construction. This is a value-level
+statement. Actual pointer sharing is checked separately on PyArrow by comparing
+buffer addresses and sizes before and after each native slice.
+
+`Checked.decode` gathers only the selected rows. `Column.logical` describes
+a separate reference evaluation using sublists of a fully materialized binary
+buffer or child column. Boolean and integer leaves share their scalar decoders
+in these two paths. `Plan.logical` repeatedly drops and takes logical rows.
+`View.check_slice_decode` proves that both paths agree, that the storage
+description is unchanged and that all selected recursive addresses are in bounds.
+
+## Specification to source
+
+| Rule | Lean implementation and theorem |
+| --- | --- |
+| [Validity is LSB-first](https://arrow.apache.org/docs/format/Columnar.html#validity-bitmaps). Omitted bitmaps mean all valid. | [Buffers](../Arrow/Buffers.lean) proves `Bitmap.Covers.read` using byte index `i / 8` and bit `i % 8`. `Checked.slice_nullCount` in [NullCount](../Arrow/NullCount.lean) links an independent bitmap scan to the decoded null count. |
+| [Fixed-width primitives](https://arrow.apache.org/docs/format/Columnar.html#fixed-size-primitive-layout) and signed little-endian words. | `loadLE_digits` proves that a word load folds its bytes with radix 256. `WordWidth.signed_range`, `unsigned_range` and `address` prove scalar and buffer bounds. |
+| [Binary offsets](https://arrow.apache.org/docs/format/Columnar.html#variable-size-binary-layout) must be ordered even across nulls. | [Segments](../Arrow/Segments.lean) proves `Segments.validate_iff`, comparing a linear check against a global all-pairs specification. `WellFormed.span_bound` and `disjoint` establish range safety and non-overlap. Nulls may hide nonempty bytes. |
+| [List offsets](https://arrow.apache.org/docs/format/Columnar.html#variable-size-list-layout) refer to child slots. | [Column](../Arrow/Column.lean) handles a child's own window. `Column.WellFormed.addressable` covers every nested address. `Column.collect_eq_logical` proves equivalence by induction on the column tree. |
+| [PyArrow ListArray.values](https://arrow.apache.org/docs/python/generated/pyarrow.ListArray.html#pyarrow.ListArray.values) exposes the underlying child independently of a parent slice. | [The adapter](../scripts/audit.py) serializes the raw offsets and the child's own offset. `Column.hidden_child` proves that changing the child cannot affect a masked parent slot. |
+| [Array slicing](https://arrow.apache.org/docs/python/generated/pyarrow.Array.html#pyarrow.Array.slice) shifts metadata while logical slots are preserved. | [Window](../Arrow/Window.lean) proves `collect_slice` and `slice_twice`. [View](../Arrow/View.lean) lifts this result to any plan and proves `null_bytes_unobservable` using non-overlap. |
+
+## Assumptions and checks
+
+The checker enforces the declared view's extents and visible offsets and
+recursively checks the whole declared child. It permits padding, nonzero first
+offsets, nonzero child offsets, empty values and hidden nonempty spans. It
+models array buffers after decoding IPC endianness and compression. Null count
+is derived. Supplied metadata counts, UTF-8 validity, IPC framing, alignment,
+dictionary encoding, unions, structs, run-end encoding and ListView or
+BinaryView layouts are outside the model. ListView permits out-of-order
+offsets, so applying this adjacency checker to it would be wrong.
+
+Bounds concern an immutable Lean `ByteArray` and natural-number calculations.
+JSON transport, extraction from native arrays, native lifetimes, aliasing,
+concurrent writes, compiler code generation, hardware behavior and external
+implementations are outside the theorem. The JSON adapter is tested on complete
+snapshots and may allocate in proportion to the buffers. Materialization is
+separate from metadata-only slice selection.
+
+[Audit.lean](../tests/Audit.lean) prints the dependencies of the headline
+contracts and checks all theorem declarations under `Arrow` in the proof
+library. Allowed axioms are `propext`, `Classical.choice` and `Quot.sound`.
+`scripts/check.sh` also replays the built modules with Lean's kernel.
+The corpus in [pyarrow_diff.py](../tests/pyarrow_diff.py) uses a fixed seed,
+native buffer snapshots, full value and trace comparison, and a separate
+Python list oracle. These tests exercise the implementation boundary.

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Differential tests against native PyArrow, using buffer snapshots over JSONL."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.feather as feather
+import pyarrow.parquet as pq
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import audit
+import make_demo
+
+SEED = 20261228
+
+
+def masked_binary(large=False):
+    """Null with a non-empty span, a valid empty slot, padding and a nonzero first offset."""
+    fmt = "q" if large else "i"
+    offsets = [2, 3, 3, 6, 7, 9, 11, 11, 12, 15, 15, 16, 18, 18, 18, 18, 18]
+    return pa.Array.from_buffers(
+        pa.large_binary() if large else pa.binary(), 16,
+        [pa.py_buffer(b"\xfb\xfe"), pa.py_buffer(struct.pack("<17" + fmt, *offsets)),
+         pa.py_buffer(b"**a???bcdEFg###hij_padding")],
+    )
+
+
+def masked_list(large=False):
+    child = masked_binary(not large).slice(1, 14)
+    ty = pa.large_list(child.type) if large else pa.list_(child.type)
+    fmt = "q" if large else "i"
+    return pa.Array.from_buffers(
+        ty, 16,
+        [pa.py_buffer(b"\xf3\xd7"), pa.py_buffer(struct.pack(
+            "<17" + fmt, 0, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 12, 13, 13, 13, 14, 14
+        ))],
+        children=[child],
+    )
+
+
+def data_types():
+    return [
+        pa.int8(), pa.int16(), pa.int32(), pa.int64(), pa.uint8(), pa.uint16(), pa.uint32(),
+        pa.uint64(), pa.bool_(), pa.binary(), pa.large_binary(), pa.string(), pa.large_string(),
+        pa.list_(pa.binary()), pa.large_list(pa.string()), pa.list_(pa.bool_()),
+        pa.list_(pa.large_list(pa.uint64())), pa.large_list(pa.list_(pa.large_binary())),
+    ]
+
+
+def value(rng: random.Random, ty: pa.DataType, nullable=True):
+    if nullable and rng.randrange(4) == 0:
+        return None
+    if pa.types.is_boolean(ty):
+        return bool(rng.getrandbits(1))
+    if pa.types.is_integer(ty):
+        signed = pa.types.is_signed_integer(ty)
+        bound = 1 << (ty.bit_width - int(signed))
+        low = -bound if signed else 0
+        return rng.choice([low, 0, 1, bound - 1, rng.randrange(low, bound)])
+    if pa.types.is_binary(ty) or pa.types.is_large_binary(ty):
+        return rng.randbytes(rng.randrange(7))
+    if pa.types.is_string(ty) or pa.types.is_large_string(ty):
+        return rng.choice(["", "a\0b", "π", "北京", "🏹", "e\u0301", " "])
+    return [value(rng, ty.value_type, nullable) for _ in range(rng.randrange(4))]
+
+
+def corpus():
+    # Every pair of start and count in [0,17], including one past the end.
+    for large in (False, True):
+        for base in (masked_binary(large), masked_list(large)):
+            for start, count in itertools.product(range(18), repeat=2):
+                yield base, [(start, count)]
+    rng = random.Random(SEED)
+    for ty in data_types():
+        for length in [0, 1, 7, 8, 9, 16, 33, 63]:
+            for nullable in (False, True):
+                # PyArrow exposes the original buffers, including the discarded prefix.
+                prefix = rng.randrange(10) if length else 0
+                values = [value(rng, ty, nullable) for _ in range(length + prefix)]
+                array = pa.array(values, type=ty).slice(prefix)
+                yield array, []
+                yield array, [(0, length)]
+                yield array, [(length + 1, length + 1)]
+                for depth in (1, 2, 3, 5):
+                    steps = [(rng.randrange(length + 3), rng.randrange(length + 4))
+                             for _ in range(depth)]
+                    yield array, steps
+
+
+def differential():
+    count = 0
+    rows = 0
+    comparisons = 0
+    types = set()
+    generator = iter(corpus())
+    while items := list(itertools.islice(generator, 128)):
+        source = []
+        references = []
+        for array, steps in items:
+            types.add(str(array.type))
+            source.append(json.dumps(audit.snapshot(array, steps)))
+            native = audit.sliced(array, steps)
+            comparisons += len(steps)
+            logical = array.to_pylist()
+            for start, n in steps:
+                logical = logical[start:start+n]
+            if logical != native.to_pylist():
+                raise AssertionError("native PyArrow slice disagrees with Python list slicing")
+            references.append(audit.expected(native, trace=True))
+            rows += len(native)
+        process = subprocess.run(
+            [audit.EXE, "--jsonl", "--trace"], text=True, capture_output=True, timeout=90,
+            input="\n".join(source) + "\n", check=True,
+        )
+        responses = process.stdout.splitlines()
+        if len(responses) != len(references):
+            raise AssertionError("missing JSONL response")
+        for reference, response, src in zip(references, responses, source):
+            try:
+                audit.compare(reference, json.loads(response))
+            except ValueError as exc:
+                raise AssertionError(f"case {count} failed: {src}\n{reference}\n{response}") from exc
+            count += 1
+    print(f"PyArrow {pa.__version__} | seed {SEED} | {len(types)} types | "
+          f"{count} cases | {rows} output rows | {comparisons} native buffer identity checks")
+
+
+def file_tests():
+    data = make_demo.batch()
+    table = pa.Table.from_batches([data, data])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with pa.ipc.new_file(str(root / "test.arrow"), table.schema) as writer:
+            writer.write_table(table)
+        with pa.ipc.new_stream(str(root / "test.stream"), table.schema) as writer:
+            writer.write_table(table)
+        feather.write_feather(table, root / "test.feather", chunksize=11)
+        pq.write_table(table, root / "test.parquet", row_group_size=11)
+        count = 0
+        for path in sorted(root.iterdir()):
+            for batch in (0, 1):
+                for name in table.column_names:
+                    with pa.memory_map(str(path), "r") as src:
+                        array = audit.select(src, name, batch, 11)
+                        if not array.equals(data.column(name)):
+                            raise AssertionError(f"misread {path.suffix} batch {batch} column {name}")
+                        audit.check_array(array, [(5, 6), (2, 3)], summary=batch == 1, trace=True)
+                        count += 1
+        print(f"{count} IPC file / stream / Feather v2 / Parquet batch and column checks")
+        snap = root / "saved.json"
+        args = [sys.executable, audit.ROOT / "scripts" / "audit.py", root / "test.arrow",
+                "--column", "event", "--slice", "6:5", "--slice", "1:3", "--save", snap]
+        proc = subprocess.run(args, check=True, text=True, capture_output=True, timeout=30)
+        if json.loads(proc.stdout)["lean"]["values"] != ["41", None, ""]:
+            raise AssertionError("unexpected file audit result")
+        if not audit.run(json.loads(snap.read_text()))["ok"]:
+            raise AssertionError("saved snapshot did not replay")
+        if subprocess.run(args, capture_output=True, timeout=30).returncode != 1:
+            raise AssertionError("existing snapshot must not be overwritten")
+
+
+def explicit_rejections():
+    for ty in (pa.float64(), pa.dictionary(pa.int8(), pa.string()), pa.binary(4),
+               pa.list_(pa.int32(), 2), pa.list_view(pa.uint8()), pa.struct([("x", pa.int32())])):
+        try:
+            audit.layout(ty)
+        except ValueError:
+            continue
+        raise AssertionError(f"accidentally accepted {ty}")
+
+
+if __name__ == "__main__":
+    explicit_rejections()
+    differential()
+    file_tests()

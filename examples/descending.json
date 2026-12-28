@@ -1,0 +1,9 @@
+{
+  "column": {
+    "type": "binary",
+    "length": 2,
+    "validity": "01",
+    "offsets": "000000000200000001000000",
+    "data": "4142"
+  }
+}

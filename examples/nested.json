@@ -1,0 +1,16 @@
+{
+  "column": {
+    "type": "list",
+    "length": 4,
+    "validity": "0b",
+    "offsets": "0000000002000000020000000300000005000000",
+    "child": {
+      "type": "int16",
+      "offset": 1,
+      "length": 5,
+      "validity": "3b",
+      "data": "6300070000005800feff0001"
+    }
+  },
+  "slices": [[0, 10]]
+}
