@@ -190,5 +190,32 @@ theorem movedCount_eq (h : Aligned x y a) :
   rw [zip, List.countP_map]
   simp [Alignment.movedCount, Function.comp_def, bne_comm]
 
+private theorem gather_injective {xs : List Cell} (uniq : xs.Nodup) {p q : List Nat}
+    (bounds : ∀ j ∈ p, j < xs.length)
+    (same : gather p xs = gather q xs) : p = q := by
+  induction p generalizing q with
+  | nil => cases q <;> simp_all [gather]
+  | cons i p ih =>
+    cases q with
+    | nil => simp [gather] at same
+    | cons j q =>
+      simp only [gather, List.map_cons, List.cons.injEq] at same
+      have index := (List.Nodup.getElem?_inj (bounds i (by simp)) uniq).mp same.1
+      exact List.cons.injEq .. |>.mpr
+        ⟨index, ih (fun k hk => bounds k (List.mem_cons_of_mem _ hk)) same.2⟩
+
+/-- Even a separately supplied gather must be this exact permutation if it
+    recovers the expected IDs. Duplicating or omitting a position is impossible. -/
+theorem unique_gather (h : Aligned x y a) {p : List Nat}
+    (ids : gather p y.ids = x.ids.map some) : p = a.positions := by
+  have uniq : y.ids.Nodup := by
+    rw [h.valid.candidate.integers, List.Nodup, List.pairwise_map]
+    exact h.valid.candidate.unique.imp (fun neq eq => neq (Cell.integer.inj eq))
+  symm
+  refine gather_injective uniq ?_ (h.gather_ids.trans ids.symm)
+  intro j hj
+  rw [h.valid.candidate.rectangular]
+  exact List.mem_range.mp (h.permutation.mem_iff.mp hj)
+
 end Aligned
 end Arrow.Keyed

@@ -19,6 +19,7 @@ import numpy as np
 import onnx
 import onnxruntime as ort
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import sklearn
 from onnx import TensorProto, helper, numpy_helper
@@ -149,9 +150,15 @@ def evaluate(directory: Path, certify: bool):
             positional = check_candidate(labels, [], actual, summary=True, diff_limit=0)
             proof = directory / f"proof-{name}" if certify else None
             report = check_files(source, files, **args, diff_limit=n, summary=True, batch_size=19,
-                                 certificate_dir=proof)
+                                 certificate_dir=proof, take_indices=True)
             changed = sql_changes(db, source, files)
             lean = report["lean"]
+            order = pa.array(lean["take_indices"], pa.int64())
+            restored = pc.take(candidate, order)
+            if not restored["sample_id"].equals(expected["sample_id"]):
+                raise AssertionError("taking the complete candidate table did not recover source IDs")
+            if pc.indices_nonzero(pc.not_equal(labels, restored["prediction"])).to_pylist() != changed:
+                raise AssertionError("applying the Lean gather did not reproduce the SQL differences")
             if lean["diff"]["rows"] != changed or lean["diff"]["mismatch_count"] != len(changed):
                 raise AssertionError("DuckDB and Lean disagree on changed ID/value pairs")
             counts = (positional["lean"]["diff"]["mismatch_count"], len(changed), lean["moved_count"])

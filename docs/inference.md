@@ -74,7 +74,10 @@ own tables see [the API, input schema and certificate contract](keyed.md).
 * A Python hash join plus PyArrow.take and a separate DuckDB
   `FULL OUTER JOIN` with `IS DISTINCT FROM` recover every changed source
   position from the files. The native Lean executable independently joins
-  the four Arrow columns by sorting numerical IDs.
+  the four Arrow columns by sorting numerical IDs. The demo then applies
+  [the complete Lean take vector](keyed.md#restore-the-candidates-source-order)
+  to the actual worker table and checks that it recovers the source IDs
+  and reproduces the exact SQL differences.
 * Each certificate checks the literal bytes of all four columns. Lean
   proves the IDs form a bijection and gives a global theorem for every
   position. In the valid case the ID/value pairs form a permutation. For

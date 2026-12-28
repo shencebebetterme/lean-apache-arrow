@@ -220,5 +220,18 @@ theorem alignment (h : Certified x y v) :
     List.getElem?_map, List.getElem?_map]
   cases x.values[i]? <;> cases a.actual[i]? <;> simp
 
+/-- A take plan is reusable by another system. Verify its effect on IDs
+    and its payload differences follow, including nulls and nested values. -/
+theorem take (h : Certified x y v) {indices : List Nat}
+    (ids : gather indices y.ids = x.ids.map some) :
+    indices.Perm (List.range y.values.length) ∧
+      indices.zipIdx.countP (fun p => p.1 != p.2) = v.movedCount ∧
+      ∀ i, i ∈ v.changed ↔ (x.values.map some)[i]? ≠ (gather indices y.values)[i]? := by
+  obtain ⟨other, perm, same, moves, rows⟩ := h.alignment
+  obtain ⟨a, aligned, _⟩ := h
+  have unique := (aligned.unique_gather ids).trans (aligned.unique_gather same).symm
+  rw [unique]
+  exact ⟨perm, moves, rows⟩
+
 end Certified
 end Arrow.Keyed

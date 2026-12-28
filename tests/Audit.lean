@@ -60,6 +60,8 @@ import Lean
 #print axioms Arrow.Keyed.Certified.decision
 #print axioms Arrow.Keyed.Certified.strictly_ordered
 #print axioms Arrow.Keyed.Certified.alignment
+#print axioms Arrow.Keyed.Aligned.unique_gather
+#print axioms Arrow.Keyed.Certified.take
 #print axioms Arrow.Replay.keyed_eq
 
 open Lean in

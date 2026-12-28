@@ -75,6 +75,47 @@ on both candidate columns. It verifies the recovered IDs, moved count,
 mismatch count, bounded indices and first mismatch. Certification additionally
 checks the **entire** list of mismatches against this reference.
 
+## Restore the candidate's source order
+
+The four-row example has a unique take vector `[3, 2, 0, 1]`. The first
+source row is at candidate row 3. Position 1 is at candidate row 2, and
+so on. Add `--take-indices` to the native `--by-id` command, or pass
+`take_indices=True` to `check_files` or `check_keyed`. The resulting
+`take_indices` in the Lean report is the **complete** permutation, even
+when `--diff-limit` is zero. Omit this option for a bounded JSON report.
+
+The Python CLI can instead save a private Arrow IPC file containing one
+int64 column, `candidate_row`. Its row numbers address the concatenation
+of the input partitions in argument order. After running the
+[ONNX example](inference.md), restore every column of the worker output.
+
+```sh
+.venv/bin/python scripts/keyed.py wine-run/expected.parquet --id sample_id --column label \
+  --candidate wine-run/aligned-2.parquet --candidate wine-run/aligned-0.parquet \
+  --candidate wine-run/aligned-1.parquet --candidate-column prediction \
+  --save-take wine-run/order.arrow
+```
+
+```python
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+expected = pq.read_table("wine-run/expected.parquet")
+workers = pa.concat_tables([pq.read_table(f"wine-run/aligned-{i}.parquet") for i in (2, 0, 1)])
+order = pa.ipc.open_file("wine-run/order.arrow").read_all()["candidate_row"]
+restored = pc.take(workers, order)
+assert restored["sample_id"].equals(expected["sample_id"])
+assert restored["prediction"].equals(expected["label"].cast(pa.int32()))
+```
+
+Use exactly the audited files in exactly the same order. The take only
+reorders existing values. An ID-valid mismatch (exit 1) also produces a
+plan for inspection and still has incorrect predictions after reordering.
+Invalid IDs (exit 2) produce no plan. The IPC file must be new. The generic
+proof covers the unique logical gather. Serialization and applying the
+plan to external files remain outside the proof.
+
 ## Snapshot schema and result
 
 A native `--by-id` snapshot contains exactly two tables, `expected` and
@@ -130,6 +171,9 @@ All Lean names below belong to `Arrow.Keyed` unless qualified.
    `Aligned.permutation`, `gather_ids` and `gather_values` prove a one-to-one
    take in bounds. Each candidate row occurs once. Gathering the candidate
    IDs recovers the expected IDs. `movedCount_eq` counts non-fixed points.
+   `Aligned.unique_gather` proves any plan recovering those IDs must be
+   identical to the computed one. `Certified.take` transfers the movement
+   count and every value mismatch to any such plan.
 3. [Keyed.lean](../Arrow/Keyed.lean) links the bounded native scan to the
    complete verdict through `Alignment.diff_eq`. `Aligned.first` proves the
    first mismatch addresses actual entries for one shared ID, even at limit

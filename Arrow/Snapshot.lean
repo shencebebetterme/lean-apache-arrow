@@ -430,13 +430,17 @@ def certificateKeyed (src : String) : Except String (Bool × String) := do
 
 /-- Unlike a value mismatch (status 1), invalid IDs yield no comparison
     and return status 2. A summary never emits IDs or prediction payloads. -/
-def runKeyed (src : String) (summary trace : Bool) (limit : Nat) : UInt32 × Json := Id.run do
+def runKeyed (src : String) (summary trace : Bool) (limit : Nat)
+    (takeIndices : Bool := false) : UInt32 × Json := Id.run do
   match readAligned src with
   | .error e => return (2, failure e)
   | .ok (x, y, aligned) =>
     let report := aligned.diff limit
     let fields : List (String × Json) :=
       [("moved_count", aligned.movedCount), ("diff", diffFields report)]
+    let fields := if takeIndices then
+      ("take_indices", toJson aligned.positions) :: fields
+    else fields
     match report.first with
     | none => return (0, Json.mkObj (("ok", true) :: ("matches", true) :: fields))
     | some d =>

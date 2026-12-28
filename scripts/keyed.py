@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -43,7 +44,9 @@ def _positions(ids: list[int]) -> tuple[dict[int, int], dict]:
     return result, {}
 
 
-def _reference(ids: Vector, values: Vector, other_ids: Vector, other_values: Vector) -> dict:
+def _reference(
+    ids: Vector, values: Vector, other_ids: Vector, other_values: Vector, *, take_indices: bool
+) -> dict:
     """Use a hash join plus PyArrow.take, independently of Lean's sort/merge."""
     left, right = ids.to_pylist(), other_ids.to_pylist()
     for side, keys, column in (("expected", left, values), ("candidate", right, other_values)):
@@ -74,6 +77,8 @@ def _reference(ids: Vector, values: Vector, other_ids: Vector, other_values: Vec
     actual = audit.normalized(pc.take(audit.decoded(other_values), take).to_pylist())
     rows = [i for i, (a, b) in enumerate(zip(expected, actual, strict=True)) if a != b]
     result = {"rows": rows, "moved_count": sum(i != j for i, j in enumerate(order))}
+    if take_indices:
+        result["take_indices"] = order
     if rows:
         i = rows[0]
         result.update(id=left[i], candidate_row=order[i], expected=expected[i], actual=actual[i])
@@ -81,6 +86,8 @@ def _reference(ids: Vector, values: Vector, other_ids: Vector, other_values: Vec
 
 
 def _check_result(ref, lean, status, length, limit, reveal):
+    if lean.get("take_indices") != ref.get("take_indices"):
+        raise ValueError("PyArrow and Lean disagree on the gather permutation")
     if "invalid" in ref:
         error = lean.get("error", {})
         if (status != 2 or lean.get("ok") is not False or "diff" in lean
@@ -118,6 +125,7 @@ def check_keyed(
     diff_limit: int = 10,
     summary: bool = False,
     trace: bool = False,
+    take_indices: bool = False,
     save: Path | None = None,
     certificate_dir: Path | None = None,
 ) -> dict:
@@ -125,6 +133,7 @@ def check_keyed(
 
     Invalid keys return a rejection without 'diff' or a certificate. A valid
     comparison can prove either equality or the complete list of changed rows.
+    Set take_indices=True to retain the candidate positions in source ID order.
     Snapshots and proof files include all original buffers and hidden bytes.
     """
     if diff_limit is None:
@@ -147,11 +156,13 @@ def check_keyed(
         command.append("--summary")
     if trace:
         command.append("--trace")
+    if take_indices:
+        command.append("--take-indices")
     process = subprocess.run(command, input=raw, capture_output=True, check=False)
     if process.returncode not in (0, 1, 2) or not process.stdout:
         raise RuntimeError(f"arrow-slice failed ({process.returncode}): {process.stderr.decode(errors='replace')}")
     lean = json.loads(process.stdout)
-    ref = _reference(expected_ids, expected_values, candidate_ids, candidate_values)
+    ref = _reference(expected_ids, expected_values, candidate_ids, candidate_values, take_indices=take_indices)
     _check_result(ref, lean, process.returncode, len(expected_ids), diff_limit, trace and not summary)
     report = {
         "ok": lean["ok"], "pyarrow": pa.__version__, "input_rows": len(expected_ids),
@@ -196,6 +207,7 @@ def check_files(
     diff_limit: int = 10,
     summary: bool = False,
     trace: bool = False,
+    take_indices: bool = False,
     save: Path | None = None,
     certificate_dir: Path | None = None,
 ) -> dict:
@@ -212,7 +224,15 @@ def check_files(
              for path in candidates]
     actual = [_concat(col) for col in zip(*parts, strict=True)]
     return check_keyed(*source, *actual, summary=summary, trace=trace, diff_limit=diff_limit,
-                       save=save, certificate_dir=certificate_dir)
+                       take_indices=take_indices, save=save, certificate_dir=certificate_dir)
+
+
+def _save_take(path: Path, indices: list[int]) -> None:
+    """One zero-based candidate row number per expected row, in source order."""
+    table = pa.table({"candidate_row": pa.array(indices, type=pa.int64())})
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as out, pa.ipc.new_file(out, table.schema) as writer:
+        writer.write_table(table)
 
 
 def main() -> int:
@@ -230,6 +250,8 @@ def main() -> int:
                         help="maximum expected row positions in the native report (default 10)")
     parser.add_argument("--trace", action="store_true", help="reveal first ID, values and physical addresses")
     parser.add_argument("--summary", action="store_true", help="omit ID and payload even with --trace")
+    parser.add_argument("--save-take", type=Path, metavar="INDICES.arrow",
+                        help="write the complete candidate order to a new private Arrow IPC file")
     parser.add_argument("--save", type=Path, help="save ALL raw buffers in a new private snapshot")
     parser.add_argument("--certify", type=Path, help="independently replay and save ALL buffers, proof and changed positions in a new private directory")
     args = parser.parse_args()
@@ -237,7 +259,10 @@ def main() -> int:
         report = check_files(args.file, args.candidate, id_column=args.id, column=args.column,
                              candidate_id=args.candidate_id, candidate_column=args.candidate_column,
                              batch_size=args.batch_size, summary=args.summary, trace=args.trace,
-                             diff_limit=args.diff_limit, save=args.save, certificate_dir=args.certify)
+                             diff_limit=args.diff_limit, save=args.save, certificate_dir=args.certify,
+                             take_indices=args.save_take is not None)
+        if args.save_take is not None and "take_indices" in report["lean"]:
+            _save_take(args.save_take, report["lean"].pop("take_indices"))
         print(json.dumps(report, separators=(",", ":")))
         if "diff" not in report["lean"]:
             return 2

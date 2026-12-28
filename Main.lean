@@ -1,14 +1,15 @@
 import Arrow.Snapshot
 
 private def usage := String.intercalate "\n" [
-  "Usage: arrow-slice [--by-id] [--summary] [--trace] [--diff-limit N] [FILE|-]",
-  "       arrow-slice [--by-id] [--summary] [--trace] [--diff-limit N] --jsonl",
+  "Usage: arrow-slice [--by-id [--take-indices]] [--summary] [--trace] [--diff-limit N] [FILE|-]",
+  "       arrow-slice [--by-id [--take-indices]] [--summary] [--trace] [--diff-limit N] --jsonl",
   "       arrow-slice --emit-lean [--by-id] [FILE|-]",
   "",
   "Read one snapshot from a file or stdin. Add a candidate to compare rows.",
   "--jsonl reads one snapshot per line from stdin and reports failures per line.",
   "--by-id joins two tables on unique integer IDs before checking predictions.",
   "It reports 10 changed positions by default. Invalid ID sets exit 2.",
+  "--take-indices includes every candidate position in expected ID order.",
   "--summary omits materialized values. --trace reports physical addresses.",
   "--diff-limit N requires a candidate, counts all unequal rows and lists the first N.",
   "N=0 omits indices from the list and keeps the first witness. See docs/protocol.md.",
@@ -21,6 +22,7 @@ private structure Options where
   stream : Bool := false
   emitLean : Bool := false
   byId : Bool := false
+  takeIndices : Bool := false
   diffLimit : Option Nat := none
   file : Option String := none
 
@@ -44,6 +46,9 @@ private def options (args : List String) : Option Options := do
       | "--by-id" =>
         guard (!opts.byId)
         opts := { opts with byId := true }
+      | "--take-indices" =>
+        guard (!opts.takeIndices)
+        opts := { opts with takeIndices := true }
       | "--emit-lean" =>
         guard (!opts.emitLean)
         opts := { opts with emitLean := true }
@@ -51,13 +56,14 @@ private def options (args : List String) : Option Options := do
         guard (opts.file.isNone && (arg == "-" || !arg.startsWith "-"))
         opts := { opts with file := some arg }
   guard (!needLimit && !(opts.stream && opts.file.isSome))
+  guard (!opts.takeIndices || (opts.byId && !opts.emitLean))
   guard (!(opts.emitLean && (opts.stream || opts.trace || opts.summary || opts.diffLimit.isSome)))
   return opts
 
 private def process (text : String) (opts : Options) : IO UInt32 := do
   if opts.byId then
     let (status, response) :=
-      Arrow.Snapshot.runKeyed text opts.summary opts.trace (opts.diffLimit.getD 10)
+      Arrow.Snapshot.runKeyed text opts.summary opts.trace (opts.diffLimit.getD 10) opts.takeIndices
     IO.println response.compress
     return status
   let (ok, response) := Arrow.Snapshot.runWithDiff text opts.summary opts.trace opts.diffLimit

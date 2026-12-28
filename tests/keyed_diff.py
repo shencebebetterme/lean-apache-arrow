@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,8 +59,9 @@ class KeyedArrow(unittest.TestCase):
                     fragments(ids, pa.int64(), rng), fragments(values, ty, rng),
                     fragments([ids[i] for i in order], pa.uint64(), rng),
                     fragments([actual[i] for i in order], other_ty, rng),
-                    diff_limit=5, trace=True, summary=n % 3 == 0,
+                    diff_limit=5, trace=True, summary=n % 3 == 0, take_indices=True,
                 )["lean"]
+                self.assertEqual(report["take_indices"], [order.index(i) for i in range(n)])
                 rows = list(range(0, n, 11))
                 self.assertEqual(report["diff"]["mismatch_count"], len(rows))
                 self.assertEqual(report["diff"]["rows"], rows[:5])
@@ -117,19 +119,35 @@ class KeyedArrow(unittest.TestCase):
             write(p2, [9, 2, 1], [0, 4, 1])
             base = [source, "--id", "id", "--column", "y", "--candidate-id", "key",
                     "--candidate-column", "label", "--candidate", p1, "--candidate", p2]
-            report = call(*base, "--batch-size", "1", cwd=root)
+            plan = root / "gather.arrow"
+            report = call(*base, "--batch-size", "1", "--save-take", plan, cwd=root)
             self.assertTrue(report["ok"])
+            self.assertNotIn("take_indices", report["lean"])
+            self.assertEqual(plan.stat().st_mode & 0o077, 0)
+            take = pa.ipc.open_file(str(plan)).read_all()["candidate_row"]
+            self.assertEqual(take.type, pa.int64())
+            self.assertEqual(take.to_pylist(), [2, 4, 0, 1, 3])
+            candidate = pa.concat_tables([pq.read_table(p) for p in (p1, p2)])
+            aligned = pc.take(candidate, take)
+            self.assertEqual(aligned["key"], table["id"])
+            self.assertEqual(aligned["label"], table["y"].cast(pa.int32()))
+            self.assertIsNone(call(*base, "--save-take", plan, cwd=root, expected=2))
             self.assertEqual(report["lean"]["moved_count"], 5)
             result = check_files(source, [p2, p1], id_column="id", column="y",
-                                 candidate_id="key", candidate_column="label")
+                                 candidate_id="key", candidate_column="label", take_indices=True)
             self.assertEqual(result["lean"]["moved_count"], 4)
-            rejected = call(*base, "--candidate", p1, "--certify", proof, cwd=root, expected=2)
+            self.assertEqual(result["lean"]["take_indices"], [0, 2, 3, 4, 1])
+            bad = root / "rejected.arrow"
+            rejected = call(*base, "--candidate", p1, "--certify", proof, "--save-take", bad,
+                            cwd=root, expected=2)
+            self.assertFalse(bad.exists())
             self.assertEqual(rejected["lean"]["error"]["code"], "duplicate_id")
             self.assertNotIn("certificate", rejected)
             self.assertFalse(proof.exists())
             write(p1, [3, 8], [0, None])
             report = call(*base, "--save", saved, "--certify", proof, "--diff-limit", "0", "--trace",
-                          cwd=root, expected=1)
+                          "--save-take", bad, cwd=root, expected=1)
+            self.assertEqual(pa.ipc.open_file(str(bad)).read_all()["candidate_row"], take)
             cert = report["certificate"]
             self.assertEqual(report["lean"]["diff"]["rows"], [])
             self.assertEqual(cert["diff"]["rows"], [2, 3])

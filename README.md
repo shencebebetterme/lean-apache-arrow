@@ -27,6 +27,8 @@ The [partitioned file adapter](docs/keyed.md) checks every ID and value
 against PyArrow.take. Reject duplicate, null, extra or missing IDs before
 comparing predictions. Use `--certify DIR` for a replayable proof of the
 exact assignment across all partitions, including every changed row.
+[Export the unique take vector](docs/keyed.md#restore-the-candidates-source-order)
+with `--save-take order.arrow` to restore a worker table in PyArrow.
 
 ### An ONNX writeback with identical class counts
 

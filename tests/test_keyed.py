@@ -38,6 +38,9 @@ class Keyed(unittest.TestCase):
         good = json.loads(invoke("--by-id", fixture("keyed-shuffled")))
         self.assertEqual(good["moved_count"], 4)
         self.assertTrue(good["matches"])
+        self.assertNotIn("take_indices", good)
+        take = json.loads(invoke("--by-id", "--take-indices", fixture("keyed-shuffled")))
+        self.assertEqual(take["take_indices"], [3, 2, 0, 1])
         raw = json.loads(fixture("keyed-stale").read_text())
         self.assertEqual(raw["expected"]["values"], raw["candidate"]["values"])
         for limit in (0, 1, 2, 3, 99):
@@ -64,7 +67,8 @@ class Keyed(unittest.TestCase):
                 ([5, 4, 5], [0, 0, 0], {"code": "duplicate_id", "first_row": 0, "row": 2}),
             ):
                 record = {"expected": base, "candidate": base, side: table(ids, values)}
-                result = run(record, status=2)
+                result = run(record, "--take-indices", status=2)
+                self.assertNotIn("take_indices", result)
                 self.assertNotIn("matches", result)
                 self.assertNotIn("diff", result)
                 self.assertEqual({k: result["error"][k] for k in problem}, problem)
@@ -97,6 +101,9 @@ class Keyed(unittest.TestCase):
         for text in ("{}", '{"expected": {}, "expected": {}}', fixture("binary").read_text()):
             self.assertFalse(json.loads(invoke("--by-id", text=text, status=2))["ok"])
         self.assertEqual(invoke("--by-id", "--by-id", status=2), "")
+        self.assertEqual(invoke("--take-indices", status=2), "")
+        self.assertEqual(invoke("--by-id", "--take-indices", "--take-indices", status=2), "")
+        self.assertEqual(invoke("--by-id", "--take-indices", "--emit-lean", status=2), "")
 
     def test_all_permutations_including_masked_and_extreme_integers(self):
         ids = [-2**63, 2**63-1, -1, 0, 1]
@@ -113,10 +120,11 @@ class Keyed(unittest.TestCase):
                 }
                 records.append({"expected": base, "candidate": target})
                 expected.append((order, changed))
-        reports = batch(records, "--by-id", "--trace")
+        reports = batch(records, "--by-id", "--trace", "--take-indices")
         for report, (order, changed) in zip(reports, expected, strict=True):
             self.assertEqual(report["moved_count"], sum(i != j for i, j in enumerate(order)))
             self.assertEqual(report["diff"]["rows"], changed)
+            self.assertEqual(report["take_indices"], [order.index(i) for i in range(len(order))])
             if changed:
                 err = report["error"]
                 self.assertEqual((err["id"], err["candidate_row"]), (ids[0], order.index(0)))
