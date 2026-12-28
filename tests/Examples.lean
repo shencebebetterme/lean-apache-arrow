@@ -104,3 +104,20 @@ example : Tokens.assess requestRows workerRows = some
     (⟨2, [0, 1]⟩, ⟨2, 2, [⟨0, 1, 42, 1, 2, 1, some 99, none⟩,
                          ⟨1, 0, -7, 0, 0, 1, none, some 0⟩]⟩) := by
   rw [← Tokens.replayRows_eq]; decide +kernel
+
+-- IDs move and the group labels change. Only group membership matters.
+private def execution : Keyed.Rows :=
+  ⟨[.integer 101, .integer 102, .integer 103, .integer 104],
+   [.integer 0, .integer 0, .integer 1, .integer 1]⟩
+private def renamed : Keyed.Rows :=
+  ⟨[.integer 103, .integer 102, .integer 101, .integer 104],
+   [.integer 11, .integer 10, .integer 10, .integer 11]⟩
+example : Batches.assess execution renamed = some [] := by
+  rw [← Batches.replayRows_eq]; decide +kernel
+example : Batches.assess execution {renamed with values :=
+    [.integer 10, .integer 10, .integer 11, .integer 11]} =
+    some [⟨0, 2, 101, 0, 11, 2, 2, some 102, some 104⟩,
+          ⟨1, 1, 102, 0, 10, 2, 2, some 101, some 103⟩,
+          ⟨2, 0, 103, 1, 10, 2, 2, some 104, some 102⟩,
+          ⟨3, 3, 104, 1, 11, 2, 2, some 103, some 101⟩] := by
+  rw [← Batches.replayRows_eq]; decide +kernel

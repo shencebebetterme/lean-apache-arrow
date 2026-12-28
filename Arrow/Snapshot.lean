@@ -367,8 +367,8 @@ def run (src : String) (summary trace : Bool) : Bool × Json :=
 /-! Sample-keyed comparisons. All four columns are independently validated.
     The original positional comparison and its snapshot schema are unchanged. -/
 
-private def tableSources (j : Json) : Except String (Source × Source) := do
-  onlyFields j ["ids", "values"]
+private def tableSources (j : Json) (batches : Bool) : Except String (Source × Source) := do
+  onlyFields j (if batches then ["ids", "values", "batch_ids"] else ["ids", "values"])
   let ids ← (parseSource (← j.getObjVal? "ids") []).mapError ("ids: " ++ ·)
   let values ← (parseSource (← j.getObjVal? "values") []).mapError ("values: " ++ ·)
   return (ids, values)
@@ -376,8 +376,8 @@ private def tableSources (j : Json) : Except String (Source × Source) := do
 private def inputProblem (msg : String) : Json :=
   Json.mkObj [("code", "input"), ("message", msg)]
 
-private def readTable (side : String) (j : Json) : Except Json Keyed.Table := do
-  let data ← (j.getObjVal? side >>= tableSources).mapError (fun e => inputProblem (side ++ ": " ++ e))
+private def readTable (side : String) (j : Json) (batches : Bool) : Except Json Keyed.Table := do
+  let data ← (j.getObjVal? side >>= (tableSources · batches)).mapError (fun e => inputProblem (side ++ ": " ++ e))
   let ids ← asChunks (side ++ ".ids.") data.1
   if let some c := ids.parts.head? then
     let .integer .. := c.view.column
@@ -412,17 +412,20 @@ private def compatiblePrediction : Column → Column → Bool
   | .integer .., .integer .. => true
   | a, b => sameLayout (valueLayout a) (valueLayout b)
 
-private def readAligned (src : String) :
+private def readAlignedJson (j : Json) (batches : Bool) :
     Except Json (Keyed.Table × Keyed.Table × Keyed.Alignment) := do
-  let j ← (parseJson src).mapError inputProblem
   let _ ← (onlyFields j ["expected", "candidate"]).mapError inputProblem
-  let x ← readTable "expected" j
-  let y ← readTable "candidate" j
+  let x ← readTable "expected" j batches
+  let y ← readTable "candidate" j batches
   if let (some a, some b) := (x.values.parts.head?, y.values.parts.head?) then
     unless compatiblePrediction a.view.column b.view.column do
       throw (Json.mkObj [("code", "layout_mismatch"), ("message", "incompatible prediction layout")])
   let alignment ← (x.align y).mapError keyProblem
   return (x, y, alignment)
+
+private def readAligned (src : String) :
+    Except Json (Keyed.Table × Keyed.Table × Keyed.Alignment) := do
+  readAlignedJson (← (parseJson src).mapError inputProblem) false
 
 private def validateTokens (side : String) (xs : Chunked) : Except Json Unit := do
   unless Tokens.profile xs do
@@ -531,5 +534,99 @@ def runKeyed (src : String) (summary trace : Bool) (limit : Nat)
       if trace && !summary && !tokens then details := ("id", Keyed.key pair.1) :: details
       return (1, Json.mkObj (("ok", false) :: ("matches", false) ::
         ("error", Json.mkObj details) :: fields))
+
+
+private def readBatchIds (side : String) (j : Json) (rows : Nat) : Except Json Chunked := do
+  let get := do
+    let table ← j.getObjVal? side
+    parseSource (← table.getObjVal? "batch_ids") []
+  let source ← get.mapError fun msg => inputProblem (side ++ ".batch_ids: " ++ msg)
+  let cs ← asChunks (side ++ ".batch_ids.") source
+  if let some c := cs.parts.head? then
+    let .integer .. := c.view.column
+      | throw (Json.mkObj [("code", "batch_layout"), ("side", side),
+          ("message", "batch IDs must be integers")])
+  unless cs.length = rows do
+    throw (Json.mkObj [("code", "batch_length"), ("side", side),
+      ("id_length", rows), ("batch_length", cs.length),
+      ("message", "batch and sample ID lengths differ")])
+  for (v, i) in cs.decode.zipIdx do
+    unless Batches.integer v do
+      throw (Json.mkObj [("code", "null_batch_id"), ("side", side), ("row", i),
+        ("message", "a null cannot identify an execution batch")])
+  return cs
+
+private structure BatchCase where
+  source : Keyed.Table
+  candidate : Keyed.Table
+  left : Chunked
+  right : Chunked
+  outputs : Keyed.Alignment
+  changes : List Batches.Witness
+
+private def batchCase (src : String) : Except Json BatchCase := do
+  let j ← (parseJson src).mapError inputProblem
+  let (x, y, output) ← readAlignedJson j true
+  let left ← readBatchIds "expected" j x.ids.length
+  let right ← readBatchIds "candidate" j y.ids.length
+  let joined ← (Keyed.Table.align ⟨x.ids, left⟩ ⟨y.ids, right⟩).mapError keyProblem
+  return ⟨x, y, left, right, output, Batches.changes joined⟩
+
+def certificateBatches (src : String) : Except String (Bool × String) := do
+  let c ← (batchCase src).mapError Json.compress
+  return Certificate.renderBatches c.source c.candidate c.left c.right c.outputs c.changes
+
+private def batchWitness (d : Batches.Witness) (reveal : Bool) : Json :=
+  let fields : List (String × Json) := [
+    ("row", d.row), ("candidate_row", d.candidateRow),
+    ("expected_size", d.expectedSize), ("actual_size", d.actualSize),
+    ("lost_peer", d.missing.isSome), ("gained_peer", d.added.isSome)]
+  if !reveal then Json.mkObj fields
+  else Json.mkObj ([
+    ("id", toJson d.id), ("expected_batch", toJson d.expectedBatch), ("actual_batch", toJson d.actualBatch),
+    ("missing_id", toJson d.missing), ("added_id", toJson d.added)] ++ fields)
+
+private def batchFields (c : BatchCase) (reveal : Bool) (limit : Nat) : Json :=
+  let joint := Batches.overlap c.outputs.verdict c.changes
+  let firstJoint := joint.head?.bind fun i => c.changes.find? fun d => d.row == i
+  let render := fun d => batchWitness d reveal
+  let visible := c.changes.take limit
+  Json.mkObj [
+    ("mismatch_count", c.changes.length), ("rows", toJson (visible.map Batches.Witness.row)),
+    ("changes", Json.arr ((visible.map render).toArray)),
+    ("first", toJson (c.changes.head?.map render)),
+    ("overlap_count", joint.length), ("overlap_rows", toJson (joint.take limit)),
+    ("first_overlap", toJson (firstJoint.map render))]
+
+/-- The output diff and the membership diff are independent. The batch
+    gate passes only when both are empty. -/
+def runBatches (src : String) (summary trace : Bool) (limit : Nat) (takeIndices : Bool) :
+    UInt32 × Json := Id.run do
+  let c ← match batchCase src with
+    | .error e => return (2, failure e)
+    | .ok c => pure c
+  let report := c.outputs.diff limit
+  let pass := report.first.isNone && c.changes.isEmpty
+  let mut fields : List (String × Json) := [
+    ("ok", pass), ("matches", pass), ("predictions_match", report.first.isNone),
+    ("batches_match", c.changes.isEmpty), ("moved_count", c.outputs.movedCount),
+    ("diff", diffFields report), ("batches", batchFields c (trace && !summary) limit)]
+  if takeIndices then fields := ("take_indices", toJson c.outputs.positions) :: fields
+  if let some d := report.first then
+    let some pair := c.outputs.pairs[d.index]?
+      | return (2, failure (inputProblem "invalid alignment result"))
+    let j := pair.2.2
+    let mut note : List (String × Json) := [
+      ("row", d.index), ("candidate_row", j),
+      ("expected", reportSide c.source.values d.index d.expected summary trace),
+      ("actual", reportSide c.candidate.values j d.actual summary trace)]
+    if trace && !summary then note := ("id", Keyed.key pair.1) :: note
+    fields := ("first_prediction", Json.mkObj note) :: fields
+  if pass then return (0, Json.mkObj fields)
+  let error := if c.changes.isEmpty then
+    Json.mkObj [("code", "row_mismatch"), ("message", "different predictions for the same ID")]
+  else
+    Json.mkObj [("code", "batch_mismatch"), ("message", "a sample ran with different batch members")]
+  return (1, Json.mkObj (("error", error) :: fields))
 
 end Arrow.Snapshot

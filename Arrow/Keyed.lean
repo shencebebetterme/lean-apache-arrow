@@ -66,7 +66,7 @@ theorem Alignment.diff_eq (a : Alignment) (limit : Nat) :
   rw [diff, diffRows_eq, changed_eq]
   simp [expected, actual, left, right]
 
-private theorem unique_entry {xs : List Entry} (unique : (xs.map Prod.fst).Nodup)
+theorem unique_entry {xs : List Entry} (unique : (xs.map Prod.fst).Nodup)
     {p q : Entry} (hp : p ∈ xs) (hq : q ∈ xs) (same : p.1 = q.1) : p = q := by
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hp
   obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hq

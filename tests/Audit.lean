@@ -86,6 +86,23 @@ import Lean
 #print axioms Arrow.Tokens.Certified.bounded
 #print axioms Arrow.Tokens.replay_eq
 
+#print axioms Arrow.Batches.Index.first_eq
+#print axioms Arrow.Batches.Index.size_eq
+#print axioms Arrow.Batches.Prepared.inclusion
+#print axioms Arrow.Batches.Facts.changed_iff
+#print axioms Arrow.Batches.certified
+#print axioms Arrow.Batches.Certified.columns
+#print axioms Arrow.Batches.Certified.witness
+#print axioms Arrow.Batches.Certified.strict
+#print axioms Arrow.Batches.Certified.rows
+#print axioms Arrow.Batches.Certified.decision
+#print axioms Arrow.Batches.Certified.outputs
+#print axioms Arrow.Batches.Certified.overlap_iff
+#print axioms Arrow.Batches.Certified.joint
+#print axioms Arrow.Batches.check_iff
+#print axioms Arrow.Batches.replay_eq
+#print axioms Arrow.Batches.physical_entry
+
 open Lean in
 run_cmd do
   let env ← getEnv

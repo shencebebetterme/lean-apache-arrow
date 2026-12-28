@@ -25,6 +25,49 @@ TOKEN_ROOTS = KEYED_ROOTS + [
 ]
 
 
+BATCH_ROOTS = KEYED_ROOTS + [
+    "ArrowKeyedCase." + name for name in (
+        "batchChecked", "batchResult", "batchColumns", "batchRows", "batchOrdered",
+        "batchWitness", "batchOutputs", "batchOverlap", "batchJointRows", "batchDecision",
+        "batchGate", "firstPrediction",
+    )
+]
+
+
+def _batch_report(result, proof):
+    """Match all membership witnesses and intersections to their Lean declarations."""
+    def optional(key):
+        return "none" if key is None else f"some ({key})"
+
+    fields = result["batches"]
+    changes = fields["changes"]
+    rows = [d["row"] for d in changes]
+    output_rows = set(result["diff"]["rows"])
+    both = [d for d in changes if d["row"] in output_rows]
+    overlap = [d["row"] for d in both]
+    if (rows != sorted(set(rows)) or rows != fields["rows"] or len(rows) != fields["mismatch_count"]
+            or fields["first"] != (changes[0] if changes else None)
+            or overlap != fields["overlap_rows"] or len(overlap) != fields["overlap_count"]
+            or fields["first_overlap"] != (both[0] if both else None)
+            or result["predictions_match"] != (not output_rows) or result["batches_match"] != (not rows)):
+        raise ValueError("inconsistent batch or output positions")
+    notes = []
+    for d in changes:
+        missing, added = d["missing_id"], d["added_id"]
+        if (d["lost_peer"] != (missing is not None) or d["gained_peer"] != (added is not None)
+                or missing == added or d["id"] in (missing, added)
+                or min(d["expected_size"], d["actual_size"]) < 1):
+            raise ValueError("inconsistent peer witness")
+        notes.append(f"⟨{d['row']}, {d['candidate_row']}, ({d['id']}), ({d['expected_batch']}), "
+                     f"({d['actual_batch']}), {d['expected_size']}, {d['actual_size']}, "
+                     f"{optional(missing)}, {optional(added)}⟩")
+    literal = f"def batchReport : List Batches.Witness := [{', '.join(notes)}]"
+    joint = f"theorem batchOverlap : Batches.overlap verdict batchReport = {overlap} :="
+    if literal.encode() not in proof or joint.encode() not in proof:
+        raise ValueError("inconsistent batch certificate")
+    return {"batches": fields, "predictions_match": not output_rows, "batches_match": not rows}
+
+
 def _token_report(result, proof):
     """Bind every first-divergence witness to the exact Lean literal."""
     def optional(token):
@@ -63,19 +106,23 @@ def _token_report(result, proof):
     return fields
 
 
-def certify(data, *, by_id=False, tokens=False):
-    by_id = by_id or tokens
+def certify(data, *, by_id=False, tokens=False, batches=False):
+    if tokens and batches:
+        raise ValueError("choose either token or batch comparison")
+    by_id = by_id or tokens or batches
     # Read the input once. The same bytes drive the JSON report and the certificate.
     exe = ROOT / ".lake/build/bin/arrow-slice"
     flags = ["--by-id"] if by_id else []
     if tokens:
         flags.append("--tokens")
-    roots = TOKEN_ROOTS if tokens else (KEYED_ROOTS if by_id else ROOTS)
+    if batches:
+        flags.append("--batches")
+    roots = BATCH_ROOTS if batches else TOKEN_ROOTS if tokens else KEYED_ROOTS if by_id else ROOTS
     process = subprocess.run([exe, *flags, "--emit-lean"], input=data, capture_output=True, check=False)
     if process.returncode not in (0, 1) or not process.stdout.startswith(b"import Arrow\n"):
         raise ValueError(process.stderr.decode(errors="replace").strip() or "no certificate")
     proof = process.stdout
-    details = ["--trace"] if tokens else []
+    details = ["--trace"] if tokens or batches else []
     other = subprocess.run(
         [exe, *flags, *details, "--diff-limit", str(2**63 - 1)], input=data, capture_output=True, check=False
     )
@@ -85,12 +132,15 @@ def certify(data, *, by_id=False, tokens=False):
         literal = f"def verdict : Verdict := ⟨{result['moved_count']}, {rows}⟩"
     else:
         literal = f"theorem checked : source.changedRows steps candidate = {rows} :="
-    if (other.returncode != process.returncode or result["ok"] != (not rows)
+    passed = not rows and (not batches or not result["batches"]["changes"])
+    if (other.returncode != process.returncode or other.returncode != int(not passed) or result["ok"] != passed
             or len(rows) != result["diff"]["mismatch_count"]
             or literal.encode() not in proof):
         raise ValueError("inconsistent CLI reports")
 
     extra = {"tokens": _token_report(result, proof)} if tokens else {}
+    if batches:
+        extra = _batch_report(result, proof)
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "Proof.lean").write_bytes(proof)
@@ -124,14 +174,16 @@ def main():
     parser.add_argument("--by-id", action="store_true", help="check four columns and a one-to-one ID gather")
     parser.add_argument("--tokens", action="store_true",
                         help="verify first divergences and include changed IDs and tokens (implies --by-id)")
+    parser.add_argument("--batches", action="store_true",
+                        help="check per-ID batch membership and outputs, including peer IDs (implies --by-id)")
     parser.add_argument("--output", type=Path, help="save Proof.lean and report.json in a new private directory")
     args = parser.parse_args()
     try:
         data = args.snapshot.read_bytes()
-        proof, report = certify(data, by_id=args.by_id, tokens=args.tokens)
+        proof, report = certify(data, by_id=args.by_id, tokens=args.tokens, batches=args.batches)
         encoded = json.dumps(report, indent=2)
         if args.output:
-            save_certificate(args.output, proof, report, snapshot=data if args.by_id or args.tokens else None)
+            save_certificate(args.output, proof, report, snapshot=data if args.by_id or args.tokens or args.batches else None)
     except (OSError, ValueError, LookupError, TypeError, StopIteration, RuntimeError) as error:
         # Reserve status 1 for a successfully proved mismatch.
         print(f"Certificate unavailable: {error}", file=sys.stderr)

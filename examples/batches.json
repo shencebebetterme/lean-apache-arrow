@@ -1,0 +1,76 @@
+{
+  "expected": {
+    "ids": {
+      "column": {
+        "type": "int64",
+        "offset": 0,
+        "length": 4,
+        "validity": "0f",
+        "data": "6500000000000000660000000000000067000000000000006800000000000000"
+      }
+    },
+    "batch_ids": {
+      "column": {
+        "type": "int32",
+        "offset": 0,
+        "length": 4,
+        "validity": "0f",
+        "data": "00000000000000000100000001000000"
+      }
+    },
+    "values": {
+      "column": {
+        "type": "int8",
+        "offset": 0,
+        "length": 4,
+        "validity": "0f",
+        "data": "00010100"
+      }
+    }
+  },
+  "candidate": {
+    "ids": {
+      "column": {
+        "type": "int64",
+        "offset": 1,
+        "length": 4,
+        "validity": "1f",
+        "data": "00000000000000006700000000000000660000000000000065000000000000006800000000000000"
+      }
+    },
+    "batch_ids": {
+      "chunks": [
+        {
+          "type": "int32",
+          "offset": 0,
+          "length": 1,
+          "validity": "01",
+          "data": "0a000000"
+        },
+        {
+          "type": "int32",
+          "offset": 0,
+          "length": 0,
+          "validity": "",
+          "data": ""
+        },
+        {
+          "type": "int32",
+          "offset": 7,
+          "length": 3,
+          "validity": "ff03",
+          "data": "000000000000000000000000000000000000000000000000000000000a0000000b0000000b000000"
+        }
+      ]
+    },
+    "values": {
+      "column": {
+        "type": "int8",
+        "offset": 0,
+        "length": 4,
+        "validity": "0f",
+        "data": "01010001"
+      }
+    }
+  }
+}

@@ -120,7 +120,8 @@ private def inOrder : List Int → Bool
 /-- A reordered source requires both sorting by ID and sorting back by
     source position. Check each numeric sort in its own kernel declaration
     before reducing the final join and comparison. -/
-private def checkpoint (name : String) (table : Keyed.Table) (rows : Keyed.Rows) : String :=
+private def checkpoint (name : String) (table : Keyed.Table) (rows : Keyed.Rows)
+    (idSource : String := "") : String :=
   let ordered := rows.sorted.toArray
   let groups := (List.range ((ordered.size + 127) / 128)).map fun i =>
     let group := s!"{name}Rows{i}"
@@ -131,7 +132,8 @@ private def checkpoint (name : String) (table : Keyed.Table) (rows : Keyed.Rows)
   let declarations := String.intercalate "\n" (groups.map Prod.fst)
   let names := String.intercalate ", " (groups.map Prod.snd)
   let reference := fun (part : String) (c : Chunked) =>
-    let refs := (List.range c.parts.length).map fun i => s!"{name}{part}{i}"
+    let base := if part == "Ids" && !idSource.isEmpty then idSource else name
+    let refs := (List.range c.parts.length).map fun i => s!"{base}{part}{i}"
     "Replay.logical [" ++ String.intercalate ", " refs ++ "]"
   let ids := reference "Ids" table.ids
   let values := reference "Values" table.values
@@ -237,6 +239,96 @@ def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict)
     "      p ∉ candidate.logical.entries :=",
     "  result.positions i", "",
     decision, "", "#print axioms alignment", "#print axioms positions", "#print axioms decision",
+    "end ArrowKeyedCase"])
+
+
+private def optionalId : Option Int → String
+  | some i => s!"some ({i})"
+  | none => "none"
+
+private def batchWitness (d : Batches.Witness) : String :=
+  s!"⟨{d.row}, {d.candidateRow}, ({d.id}), ({d.expectedBatch}), ({d.actualBatch}), " ++
+    s!"{d.expectedSize}, {d.actualSize}, {optionalId d.missing}, {optionalId d.added}⟩"
+
+private def firstPrediction (a : Keyed.Alignment) : String :=
+  match a.verdict.changed.head?.bind fun i => a.pairs[i]? with
+  | none => "theorem firstPrediction : verdict.changed = [] := rfl"
+  | some p =>
+    let id := Keyed.key p.1
+    String.intercalate "\n" [
+      s!"theorem firstPrediction : verdict.changed.head? = some {p.1.2} ∧",
+      s!"    source.logical.entries[{p.1.2}]? = some (({id}), {cell p.1.1.2}) ∧",
+      s!"    candidate.logical.entries[{p.2.2}]? = some (({id}), {cell p.2.1.2}) := by",
+      "  refine ⟨rfl, ?_, ?_⟩",
+      "  · apply Batches.physical_entry",
+      "    unfold Batches.entry source sourceIds sourceValues",
+      "    simp only [Replay.cells_physical]",
+      "    decide +kernel",
+      "  · apply Batches.physical_entry",
+      "    unfold Batches.entry candidate candidateIds candidateValues",
+      "    simp only [Replay.cells_physical]",
+      "    decide +kernel"]
+
+/-- The ordinary prediction proof and the batch proof share both exact
+    ID descriptors. Each context witness also addresses its two outputs. -/
+def renderBatches (source candidate : Keyed.Table) (left right : Chunked)
+    (a : Keyed.Alignment) (r : List Batches.Witness) : Bool × String :=
+  let v := a.verdict
+  let (_, ordinary) := renderKeyed source candidate v
+  let passed := v.changed.isEmpty && r.isEmpty
+  let expected : Keyed.Table := ⟨source.ids, left⟩
+  let target : Keyed.Table := ⟨candidate.ids, right⟩
+  let (extra, prepare) := if inOrder expected.decode.keys then ("", "") else
+    (checkpoint "sourceBatch" expected expected.decode "source" ++
+      checkpoint "candidateBatch" target target.decode "candidate",
+      "  rw [Batches.replayRows, sourceBatchOrder, candidateBatchOrder]\n")
+  let notes := String.intercalate ", " (r.map batchWitness)
+  let gate := if passed then
+      "theorem batchGate : Consistent := batchDecision.mp ⟨rfl, rfl⟩"
+    else
+      "theorem batchGate : ¬Consistent :=\n" ++
+      "  fun ok => (show ¬(verdict.changed = [] ∧ batchReport = []) by decide +kernel) " ++
+      "(batchDecision.mpr ok)"
+  (passed, String.intercalate "\n" [
+    ordinary, "", "namespace ArrowKeyedCase", "",
+    "set_option maxRecDepth 65536", "set_option maxHeartbeats 50000000", "",
+    blocks "sourceBatchValues" left, "", blocks "candidateBatchValues" right, "",
+    "def sourceBatch : Table := ⟨sourceIds, sourceBatchValues⟩",
+    "def candidateBatch : Table := ⟨candidateIds, candidateBatchValues⟩",
+    s!"def batchReport : List Batches.Witness := [{notes}]", "",
+    extra ++ "theorem batchChecked : Batches.check sourceBatch candidateBatch = some batchReport := by",
+    "  rw [← Batches.replay_eq]",
+    "  unfold Batches.replay sourceBatch candidateBatch sourceIds candidateIds",
+    "    sourceBatchValues candidateBatchValues",
+    "  simp only [Replay.cells_physical]", prepare ++ "  decide +kernel", "",
+    "theorem batchResult : Batches.Certified sourceBatch.logical candidateBatch.logical batchReport :=",
+    "  Batches.certified batchChecked", "",
+    "theorem batchColumns : (∀ c ∈ sourceBatch.logical.values, Batches.integer c) ∧",
+    "    (∀ c ∈ candidateBatch.logical.values, Batches.integer c) := batchResult.columns", "",
+    "theorem batchRows (i : Nat) : i ∈ batchReport.map Batches.Witness.row ↔",
+    "    Batches.ChangedAt sourceBatch.logical candidateBatch.logical i := batchResult.rows i", "",
+    "theorem batchOrdered : (batchReport.map Batches.Witness.row).Pairwise (· < ·) :=",
+    "  batchResult.strict", "",
+    "theorem batchWitness (d : Batches.Witness) (mem : d ∈ batchReport) :",
+    "    Batches.Facts sourceBatch.logical candidateBatch.logical d ∧",
+    "    ¬ Batches.SameMembers sourceBatch.logical candidateBatch.logical",
+    "       d.expectedBatch d.actualBatch := batchResult.witness mem", "",
+    "theorem batchOutputs (d : Batches.Witness) (mem : d ∈ batchReport) :",
+    "    ∃ expected actual,",
+    "      source.logical.entries[d.row]? = some (d.id, expected) ∧",
+    "      candidate.logical.entries[d.candidateRow]? = some (d.id, actual) ∧",
+    "      (d.row ∈ verdict.changed ↔ expected ≠ actual) :=",
+    "  batchResult.outputs result rfl rfl mem", "",
+    "theorem batchOverlap : Batches.overlap verdict batchReport = " ++
+      s!"{Batches.overlap v r} := by decide +kernel", "",
+    "theorem batchJointRows (i : Nat) : i ∈ Batches.overlap verdict batchReport ↔",
+    "    Batches.ChangedAt sourceBatch.logical candidateBatch.logical i ∧ i ∈ verdict.changed :=",
+    "  batchResult.overlap_iff verdict i", "",
+    "def Consistent : Prop := source.logical.entries.Perm candidate.logical.entries ∧",
+    "    ∀ i, ¬ Batches.ChangedAt sourceBatch.logical candidateBatch.logical i", "",
+    "theorem batchDecision : (verdict.changed = [] ∧ batchReport = []) ↔ Consistent :=",
+    "  batchResult.joint result", "", gate, "", firstPrediction a, "",
+    "#print axioms batchGate", "#print axioms batchOutputs", "#print axioms batchWitness",
     "end ArrowKeyedCase"])
 
 end Arrow.Certificate

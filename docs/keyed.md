@@ -28,6 +28,28 @@ lake build
 # diff = {"actual_length":4,"expected_length":4,"mismatch_count":3,"rows":[0,1]}
 ```
 
+## Check inference batches as well as predictions
+
+An inference batch has its own integer ID, distinct from a Parquet row
+group or an Arrow chunk. Add a `batch_ids` column to both keyed tables.
+`--batches` checks the complete set of sample IDs sharing each request's
+batch, including that request. Renaming groups or changing their internal
+order preserves this set. Splitting a batch or combining parts of two
+batches can change the set without changing any row count.
+
+```sh
+.lake/build/bin/arrow-slice --by-id --batches --trace examples/batches.json
+python3 scripts/certify.py --batches examples/batches.json --output batch-evidence
+```
+
+Both commands exit 1. All four requests have different peers. ID 104
+stays at row 3 and changes prediction from 0 to 1. Its original peer 103
+is replaced by 101. `batches.first_overlap` records this witness even at
+`--diff-limit 0`. The gate returns 0 only when memberships and predictions
+both agree. The certificate contains the full membership witnesses, the
+output diff and their exact intersection. It compares recorded data and
+does not establish why the model returned a different prediction.
+
 ## Compare generated tokens by request ID
 
 For a List or LargeList of nonnegative int32 tokens, add `--tokens`.
