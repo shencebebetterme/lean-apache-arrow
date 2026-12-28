@@ -138,6 +138,9 @@ inductive Fault where
   | negativeOffset (index : Nat)
   | outOfBounds (index offset capacity : Nat)
   | descending (index left right : Nat)
+  | negativeIndex (index : Nat)
+  | indexOutOfBounds (index key capacity : Nat)
+  | dictionary (reason : Fault)
   | child (reason : Fault)
   deriving Repr, DecidableEq
 

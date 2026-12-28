@@ -57,3 +57,17 @@ example : (Chunked.mk [expected]).diffSlice []
     ⟨[expected.slice [⟨0, 1⟩], expected.slice [⟨1, 2⟩]]⟩ 10 = ⟨3, 3, 0, [], none⟩ := by rfl
 example : (Chunked.mk [expected]).diffSlice [] ⟨[candidate]⟩ 0 =
     ⟨3, 3, 1, [], some ⟨1, some .null, some (.binary [])⟩⟩ := by rfl
+
+-- Only valid keys may index the dictionary. The masked key 0xff would be -1.
+private def keys : DictionaryIndices := ⟨some ⟨#[13]⟩, .w8, ⟨#[0, 255, 1, 2]⟩⟩
+private def dict : Column := .dictionary keys ⟨7, 3⟩ (.binary s ⟨#[65, 99, 99]⟩)
+private def encoded : Checked :=
+  ⟨⟨dict, ⟨0, 4⟩⟩, (Column.validate_iff _ _).mp (by decide)⟩
+
+example : keys.validate 3 ⟨0, 4⟩ = none := by decide
+example : keys.validate 2 ⟨0, 4⟩ = some (.indexOutOfBounds 3 2 2) := by decide
+example : ({keys with validity := none}).validate 3 ⟨0, 4⟩ = some (.negativeIndex 1) := by decide
+example : encoded.encodedNullCount = 1 ∧ encoded.nullCount = 2 := by decide
+example : (encoded.slice [⟨1, 3⟩]).decode = [.null, .null, .binary []] := by rfl
+example : (Chunked.mk [encoded]).compareSlice [⟨2, 2⟩]
+    ⟨[expected.slice [⟨1, 2⟩]]⟩ = none := by rfl

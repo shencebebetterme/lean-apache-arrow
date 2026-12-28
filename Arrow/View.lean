@@ -130,4 +130,35 @@ theorem null_bytes_unobservable (s : Segments) (a b : ByteArray) (w : Window)
       exact Nat.not_le_of_lt hk.2 (Nat.le_trans disj bad.1)
   simp only [Column.row, same]
 
+/-- Recoding a dictionary before slicing preserves the decoded rows if the
+    same remap is used for the valid keys and their dictionary entries.
+    The mapping may merge duplicates. Index offsets and word widths may change. -/
+theorem dictionary_recode {a b : DictionaryIndices} {u v dw ew : Window}
+    {d e : Column} (ha : (Column.dictionary a dw d).WellFormed u)
+    (hb : (Column.dictionary b ew e).WellFormed v) (len : u.length = v.length)
+    (remap : Nat → Nat)
+    (validity : ∀ i, i < u.length →
+      a.validity.valid (u.offset + i) = b.validity.valid (v.offset + i))
+    (indices : ∀ i, i < u.length → a.validity.valid (u.offset + i) = true →
+      b.slot (v.offset + i) = remap (a.slot (u.offset + i)))
+    (entries : ∀ k, k < dw.length → (d.logical dw)[k]? = (e.logical ew)[remap k]?)
+    (steps : Plan) :
+    (steps.window u).collect (Column.dictionary a dw d).row =
+    (steps.window v).collect (Column.dictionary b ew e).row := by
+  rw [Plan.collect, Plan.collect, Column.collect_eq_logical ha, Column.collect_eq_logical hb]
+  apply congrArg (Plan.logical steps)
+  rw [Column.logical, Column.logical]
+  apply List.ext_getElem
+  · simpa using len
+  intro i hi _
+  rw [Window.getElem_collect, Window.getElem_collect]
+  rw [Window.length_collect] at hi
+  simp only [DictionaryIndices.lookup, ← validity i hi]
+  split
+  · rename_i valid
+    rw [Column.WellFormed] at ha
+    have pos : u.Contains (u.offset + i) := ⟨Nat.le_add_right _ _, Nat.add_lt_add_left hi _⟩
+    rw [indices i hi valid, entries _ (ha.1.2.2 _ pos valid).2]
+  · rfl
+
 end Arrow

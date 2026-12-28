@@ -1,0 +1,18 @@
+{
+  "column": {
+    "type": "dictionary",
+    "index_type": "int8",
+    "offset": 7,
+    "length": 5,
+    "validity": "800e",
+    "data": "0000000000000000ff010203",
+    "dictionary": {
+      "type": "binary",
+      "offset": 1,
+      "length": 4,
+      "validity": "1b",
+      "offsets": "000000000100000002000000040000000400000005000000",
+      "data": "78413f3f42"
+    }
+  }
+}

@@ -22,4 +22,6 @@ lake env leanchecker --verbose Arrow
 
 if (( pyarrow )); then
     "$PYTHON" tests/pyarrow_diff.py
+    "$PYTHON" tests/dictionary_diff.py
+    "$PYTHON" scripts/dictionary_demo.py
 fi

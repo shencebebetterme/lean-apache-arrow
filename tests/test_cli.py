@@ -349,6 +349,91 @@ class TestCli(unittest.TestCase):
             for field in ("expected", "actual"):
                 self.assertNotIn("value", response["error"][field])
 
+    def test_dictionary_nulls_and_addresses(self):
+        data = json.loads(fixture("dictionary").read_text())
+        out = json.loads(invoke(fixture("dictionary"), "--trace"))
+        self.assertEqual((out["null_count"], out["decoded_null_count"]), (1, 2))
+        self.assertEqual(out["values"], ["41", None, None, "", "42"])
+        self.assertEqual([r["index"] for r in out["trace"]], [7, 8, 9, 10, 11])
+        hidden, entry = out["trace"][1:3]
+        self.assertFalse(hidden["valid"])
+        self.assertIsNone(hidden["dictionary"])
+        self.assertTrue(entry["valid"])
+        self.assertFalse(entry["decoded_valid"])
+        self.assertEqual(entry["dictionary"], {
+            "index": 2, "valid": False, "validity_bit": [0, 2], "bytes": [2, 4],
+        })
+        # Replace the masked key and the two bytes masked by the dictionary.
+        column = data["column"]
+        column["data"] = "00000000000000007f010203"
+        column["dictionary"]["data"] = "784100ff42"
+        self.assertEqual(batch([data], "--trace")[0], out)
+        # A valid key pointing at null equals a null index after decoding.
+        other = {**column, "validity": "800c"}
+        match = batch([{**data, "candidate": {"column": other}}], "--diff-limit", "2")[0]
+        self.assertTrue(match["matches"])
+        self.assertEqual((match["null_count"], match["decoded_null_count"]), (2, 2))
+        part = batch([{**data, "slices": [[1, 4], [1, 2]]}], "--summary")[0]
+        self.assertEqual(part, {
+            "ok": True, "offset": 9, "length": 2, "null_count": 0, "decoded_null_count": 1,
+        })
+
+    def test_dictionary_recode(self):
+        good = json.loads(invoke("--diff-limit", "2", fixture("dictionary-recode")))
+        bad = json.loads(invoke("--trace", "--diff-limit", "2", fixture("dictionary-stale"), status=1))
+        self.assertEqual(good["diff"]["mismatch_count"], 0)
+        self.assertEqual(bad["diff"]["rows"], [2, 3])
+        self.assertEqual(bad["error"]["expected"]["address"]["chunk"], 1)
+        self.assertEqual(bad["error"]["expected"]["value"], "42")
+        self.assertEqual(bad["error"]["actual"]["value"], "41")
+        for side in ("expected", "actual"):
+            self.assertEqual(bad["error"][side]["address"]["dictionary"]["index"], 0)
+
+    def test_dictionary_bounds(self):
+        table = binary([0, 1, 2])
+        cases = []
+        for width in [1, 2, 4, 8]:
+            ty = f"int{8 * width}"
+            source = {"type": "dictionary", "index_type": ty, "dictionary": table, "length": 1}
+            for bad in (-1, -(1 << (8 * width - 1)), 2, (1 << (8 * width - 1)) - 1):
+                word = bad.to_bytes(width, "little", signed=True).hex()
+                col = {**source, "data": word}
+                # A zero-length request never bypasses validation.
+                cases.append(({"column": col, "slices": [[0, 0]]},
+                              "negative_index" if bad < 0 else "index_out_of_bounds"))
+                masked = {**col, "validity": "00", "dictionary": binary([0])}
+                cases.append(({"column": masked}, None))
+                cases.append(({"column": {**col, "offset": 1, "data": word + "00" * width}}, None))
+            cases.extend([
+                ({"column": {**source, "data": "00" * (width - 1)}}, "short_values"),
+                ({"column": {**source, "data": "00" * width, "validity": ""}}, "short_validity"),
+                ({"column": {**source, "data": "00" * width, "dictionary": binary([0])}},
+                 "index_out_of_bounds"),
+            ])
+        for result, (src, error) in zip(batch([s for s, _ in cases]), cases):
+            if error is None:
+                self.assertEqual(result["values"], [None] if "validity" in src["column"] else ["01"])
+            else:
+                self.assertEqual(result["error"]["code"], error)
+
+    def test_dictionary_layouts(self):
+        key = {"type": "dictionary", "index_type": "int8", "length": 1, "data": "00"}
+        col = {**key, "dictionary": binary([0, 1])}
+        cases = [
+            {"column": {**key, "dictionary": binary([0, 1, 3])}},
+            {"column": {**col, "index_type": "uint8"}},
+            {"column": {**key, "dictionary": col}},
+            {"column": {**key, "dictionary": {"type": "bool", "length": 1, "data": "ff"}}},
+            {"column": {"type": "list", "length": 0, "offsets": "00000000", "child": col}},
+            {"chunks": [col, {**col, "index_type": "int16", "data": "0000"}]},
+            {"column": col, "candidate": {"column": binary([0, 1], width=8)}},
+        ]
+        errors = [r["error"] for r in batch(cases)]
+        self.assertEqual(errors[0]["code"], "offset_out_of_bounds")
+        self.assertEqual(errors[0]["path"], "column.dictionary")
+        self.assertEqual(errors[-1]["code"], "layout_mismatch")
+        self.assertTrue(all(error["code"] == "input" for error in errors[1:-1]))
+
     def test_all_byte_bitmaps(self):
         inputs = [
             {"column": {"type": "bool", "data": "a5", "length": 8, "validity": f"{b:02x}"}}

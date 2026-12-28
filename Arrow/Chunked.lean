@@ -31,6 +31,11 @@ namespace Chunked
 def length (cs : Chunked) : Nat :=
   (cs.parts.map fun c => c.view.window.length).sum
 
+/-- Arrow's storage null count, including only null indices for dictionaries. -/
+def encodedNullCount (cs : Chunked) : Nat :=
+  (cs.parts.map Checked.encodedNullCount).sum
+
+/-- Nulls in the decoded result. -/
 def nullCount (cs : Chunked) : Nat :=
   (cs.parts.map Checked.nullCount).sum
 

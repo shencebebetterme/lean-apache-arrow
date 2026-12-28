@@ -9,6 +9,14 @@ import Lean
 #print axioms Arrow.WordWidth.unsigned_range
 #print axioms Arrow.Segments.WellFormed.disjoint
 #print axioms Arrow.Segments.validate_iff
+#print axioms Arrow.DictionaryIndices.validate_iff
+#print axioms Arrow.DictionaryIndices.WellFormed.target
+#print axioms Arrow.Column.dictionary_lookup
+#print axioms Arrow.Column.null_index
+#print axioms Arrow.Column.dictionary_null_iff
+#print axioms Arrow.dictionary_recode
+#print axioms Arrow.Checked.encodedNullCount_eq
+#print axioms Arrow.Checked.nullCount_split
 #print axioms Arrow.Column.WellFormed.addressable
 #print axioms Arrow.Column.collect_eq_logical
 #print axioms Arrow.View.accepted_iff

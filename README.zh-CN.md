@@ -98,7 +98,7 @@ python3 scripts/replay.py
 # 预期返回码 1，lean.diff.mismatch_count = 1，lean.diff.rows = [1]
 ```
 
-也可以在 Python 里直接核对按相同顺序排列的标签列与预测列。两列须有相同的 Arrow 类型，均可使用 Array 或 ChunkedArray。
+也可以在 Python 里直接核对按相同顺序排列的标签列与预测列。两列解码后的 Arrow 类型必须相同，均可使用 Array 或 ChunkedArray。
 
 ```python
 import pyarrow as pa
@@ -113,6 +113,31 @@ assert report["lean"]["diff"] == {
 ```
 
 `--save case.json` 可导出离线复现样本。**样本包含完整原始缓冲区，包括 null 隐藏的内容和切片范围外的行，请勿直接分享真实业务数据。** 导出 JSON 和输出逻辑值会复制数据。形式化的零拷贝性质只针对切片步骤。
+
+## 字典变化后，索引相同也能读出不同标签
+
+两批数据的索引都是 `[0, 1]`，字典依次为 `[A, B]` 和 `[B, A]`，实际标签为 `[A, B, B, A]`。若合并时沿用第一份字典并保留原索引，最后两行就会改变。[重编码定理](docs/proofs.md#dictionary-encoded-arrays)给出了保持解码结果的条件，允许增大索引位宽和合并重复字典项。
+
+```sh
+lake exe arrow-slice --diff-limit 2 examples/dictionary-recode.json
+# 索引重映射为 [0, 1, 1, 0] 后，全部匹配
+lake exe arrow-slice --diff-limit 2 --trace examples/dictionary-stale.json
+# 预期返回码 1，diff.rows = [2, 3]
+lake exe arrow-slice --trace examples/dictionary.json
+# 一个索引为 null，另一个有效索引指向值为 null 的字典项
+# null_count = 1，decoded_null_count = 2
+```
+
+[真实 IPC 流演示](scripts/dictionary_demo.py)用 PyArrow 写入两批合成标签，在批次间更换字典，再取跨批次的八行切片。正确重映射的标签列和解码后的 Parquet 列均完全匹配。误用旧字典时，第 4、5、6 行有差异。
+
+```sh
+.venv/bin/python scripts/dictionary_demo.py --output dictionary-case
+.venv/bin/python scripts/audit.py dictionary-case/labels.stream --column label \
+  --all-batches --slice 1:8 --candidate dictionary-case/stale.stream --summary --diff-limit 2
+# 预期返回码 1，lean.diff.mismatch_count = 3，lean.diff.rows = [4, 5]
+```
+
+[适配器](docs/protocol.md#dictionary-columns)支持顶层无序字典，索引为 8/16/32/64 位有符号整数，值为 Binary、LargeBinary 或对应的 UTF-8 字符串。校验器在切片前拒绝可见的负索引和越界索引。被 null 位遮住的索引字节不参与查表。
 
 ## DuckDB 实测 · 行数相同，内容却已改变
 
@@ -133,9 +158,10 @@ assert report["lean"]["diff"] == {
 ## 已证明和已测试的边界
 
 - [主定理](Arrow/View.lean)把校验成功、任意多次切片复用同一列、嵌套访问全部界内、与列表 `drop` 和 `take` 操作结果相等联系起来。还证明了只改变一个 null 槽隐藏的字节不会影响任意切片的输出。
-- [校验器](Arrow/Segments.lean)只扫描相邻偏移，Lean 证明它与所有偏移全局有序、非负且界内的条件等价。[统计定理](Arrow/NullCount.lean)证明只统计有效性位图的零位就能得到逻辑结果的 null 个数。
-- [跨批次证明](Arrow/Chunked.lean)覆盖先把全局切片分配给各块、再按顺序拼接的做法。只要原始逻辑行相同，重划数据块边界不会改变切片结果和 null 数。
+- [校验器](Arrow/Segments.lean)只扫描相邻偏移，Lean 证明它与所有偏移全局有序、非负且界内的条件等价。[统计定理](Arrow/NullCount.lean)区分父位图中的 null 数和解码后的 null 数，后者还包括指向 null 字典项的有效索引。
+- [跨批次证明](Arrow/Chunked.lean)覆盖先把全局切片分配给各块、再按顺序拼接的做法。只要原始逻辑行相同，重划数据块边界不会改变切片结果和解码后的 null 数。
 - [PyArrow 27.0.0 差分测试](tests/pyarrow_diff.py)覆盖 20 种类型组合、3,312 个 Array 和 1,746 个 ChunkedArray 案例、31,056 个输出行、7,002 个切片步骤、572 组首个差异比较、132 组完整差异报告和 36 组文件批次列对照。另用 4,097 行的 IPC 转 Parquet 测试验证输出列改名和重新分块后的差异总数。
-- 适用范围包括小端布尔列、有符号或无符号的 8/16/32/64 位整数、Binary、LargeBinary、任意层 List 和 LargeList。字符串只对照 UTF-8 字节。证明从 Lean 内的不可变缓冲区开始，未覆盖 Python 或 C++ 实现、内存生命周期、文件解析、UTF-8 合法性和完整 Arrow 规范。
+- [字典差分测试](tests/dictionary_diff.py)另覆盖 16 组索引与值类型、3,872 个切片案例、4,832 步原生切片和 64 组候选列比较。索引列与字典值列的原生缓冲区地址均参与检查。
+- 适用范围包括小端布尔列、有符号或无符号的 8/16/32/64 位整数、Binary、LargeBinary、任意层 List 和 LargeList，以及带符号索引的字典编码。字符串只对照 UTF-8 字节。证明从 Lean 内的不可变缓冲区开始，未覆盖 Python 或 C++ 实现、内存生命周期、文件解析、UTF-8 合法性和完整 Arrow 规范。
 
 只运行 Lean、内核重放和命令行回归测试可使用 `scripts/check.sh`。加 `--pyarrow` 运行上游实测。可用 `python3 scripts/replay.py` 通过 Nanoda 独立检查已导出的定理。

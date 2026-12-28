@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.compute as pc
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ROOT / ".lake" / "build" / "bin" / "arrow-slice"
@@ -22,7 +23,7 @@ def buffer_hex(buffer: pa.Buffer | None) -> str:
     return "" if buffer is None else memoryview(buffer).hex()
 
 
-def layout(ty: pa.DataType) -> str:
+def layout(ty: pa.DataType, *, top=True) -> str:
     if pa.types.is_string(ty) or pa.types.is_binary(ty):
         return "binary"
     if pa.types.is_large_string(ty) or pa.types.is_large_binary(ty):
@@ -31,9 +32,16 @@ def layout(ty: pa.DataType) -> str:
         return "bool"
     if pa.types.is_integer(ty):
         return str(ty)
+    if pa.types.is_dictionary(ty):
+        if (
+            not top or ty.ordered or not pa.types.is_signed_integer(ty.index_type)
+            or layout(ty.value_type, top=False) not in {"binary", "large_binary"}
+        ):
+            raise ValueError(f"unsupported Arrow type {ty}")
+        return "dictionary"
     if pa.types.is_list(ty) or pa.types.is_large_list(ty):
         # Even an IPC schema with zero record batches has a child type.
-        layout(ty.value_type)
+        layout(ty.value_type, top=False)
         return "list" if pa.types.is_list(ty) else "large_list"
     raise ValueError(f"unsupported Arrow type {ty}")
 
@@ -48,7 +56,11 @@ def column(array: pa.Array) -> dict:
         "length": len(array),
         "validity": None if buffers[0] is None else buffer_hex(buffers[0]),
     }
-    if kind in {"binary", "large_binary"}:
+    if kind == "dictionary":
+        result["data"] = buffer_hex(buffers[1])
+        result["index_type"] = str(array.type.index_type)
+        result["dictionary"] = column(array.dictionary)
+    elif kind in {"binary", "large_binary"}:
         result["offsets"] = buffer_hex(buffers[1])
         result["data"] = buffer_hex(buffers[2])
     elif kind in {"list", "large_list"}:
@@ -81,8 +93,30 @@ def normalized(value):
     return value
 
 
+def physical_buffers(array: pa.Array):
+    # Dictionary storage is separate from the parent's index buffers.
+    yield from array.buffers()
+    if pa.types.is_dictionary(array.type):
+        yield from array.dictionary.buffers()
+
+
 def buffer_ids(array: pa.Array) -> tuple:
-    return tuple(None if b is None else (b.address, b.size) for b in array.buffers())
+    return tuple(None if b is None else (b.address, b.size) for b in physical_buffers(array))
+
+
+def value_type(ty: pa.DataType) -> pa.DataType:
+    return ty.value_type if pa.types.is_dictionary(ty) else ty
+
+
+def decoded(array: pa.Array | pa.ChunkedArray) -> pa.Array | pa.ChunkedArray:
+    return pc.dictionary_decode(array) if pa.types.is_dictionary(array.type) else array
+
+
+def null_counts(array, logical, *, descriptors=True):
+    result = {"null_count": array.null_count}
+    if descriptors and pa.types.is_dictionary(array.type):
+        result["decoded_null_count"] = logical.null_count
+    return result
 
 
 def sliced(array: pa.Array, steps: list[tuple[int, int]]) -> pa.Array:
@@ -100,7 +134,13 @@ def trace_rows(array: pa.Array) -> list[dict]:
     buffers = array.buffers()
     kind = layout(array.type)
     result = []
-    for j, valid in enumerate(array.is_valid().to_pylist()):
+    if kind == "dictionary":
+        # A valid index may reference a null. Read index validity separately.
+        validity = array.indices.is_valid().to_pylist()
+        entries = trace_rows(array.dictionary)
+    else:
+        validity = array.is_valid().to_pylist()
+    for j, valid in enumerate(validity):
         i = j + array.offset
         bit = list(divmod(i, 8))
         row = {"index": i, "valid": valid, "validity_bit": bit if buffers[0] is not None else None}
@@ -112,6 +152,14 @@ def trace_rows(array: pa.Array) -> list[dict]:
                 row.update(children=[start, end], physical_children=[base + start, base + end])
             else:
                 row["bytes"] = [start, end]
+        elif kind == "dictionary":
+            width = array.type.index_type.byte_width
+            lo, hi = i * width, (i + 1) * width
+            entry = None
+            if valid:
+                key = int.from_bytes(memoryview(buffers[1])[lo:hi], "little", signed=True)
+                entry = entries[key]
+            row.update(bytes=[lo, hi], dictionary=entry, decoded_valid=valid and entry["valid"])
         elif kind == "bool":
             row["value_bit"] = bit
         else:
@@ -122,9 +170,10 @@ def trace_rows(array: pa.Array) -> list[dict]:
 
 
 def expected(array: pa.Array, *, summary=False, trace=False) -> dict:
-    reference = {"ok": True, "offset": array.offset, "length": len(array), "null_count": array.null_count}
+    logical = decoded(array)
+    reference = {"ok": True, "offset": array.offset, "length": len(array), **null_counts(array, logical)}
     if not summary:
-        reference["values"] = normalized(array.to_pylist())
+        reference["values"] = normalized(logical.to_pylist())
     if trace:
         reference["trace"] = trace_rows(array)
     return reference
@@ -157,15 +206,16 @@ def expected_chunks(
         if visible(native.chunks) != visible(project(array, selected)):
             raise ValueError("native ChunkedArray slice changed nonempty physical chunks")
     parts = project(array, selected)
+    logical = decoded(native)
     reference = {
         "ok": True,
         "offset": selected.start,
         "length": len(native),
-        "null_count": native.null_count,
+        **null_counts(native, logical, descriptors=array.num_chunks > 0),
         "chunks": [[chunk.offset, len(chunk)] for chunk in parts],
     }
     if not summary:
-        reference["values"] = normalized(native.to_pylist())
+        reference["values"] = normalized(logical.to_pylist())
     if trace:
         reference["trace"] = [
             {**row, "chunk": i} for i, part in enumerate(parts) for row in trace_rows(part)
@@ -239,7 +289,7 @@ def check_array(
         "type": str(array.type),
         "input_rows": len(array),
         "input_chunks": len(parts),
-        "input_buffer_bytes": sum(b.size for part in parts for b in part.buffers() if b is not None),
+        "input_buffer_bytes": sum(b.size for part in parts for b in physical_buffers(part) if b is not None),
         "slices": steps,
         "pyarrow_addresses_unchanged": True,
         "compared": "metadata" if summary else "metadata_and_values",
@@ -263,7 +313,7 @@ def check_candidate(
     indices in report["lean"]["diff"]. Zero preserves the first witness.
     """
     validate_limit(diff_limit)
-    if array.type != candidate.type:
+    if value_type(array.type) != value_type(candidate.type):
         raise ValueError(f"incompatible Arrow types {array.type} and {candidate.type}")
     data = snapshot(array, steps)
     data["candidate"] = snapshot(candidate, [])
@@ -273,14 +323,17 @@ def check_candidate(
     if isinstance(array, pa.ChunkedArray):
         reference = expected_chunks(array, steps)["values"]
     else:
-        reference = normalized(sliced(array, steps).to_pylist())
-    observed = normalized(candidate.to_pylist())
+        reference = normalized(decoded(sliced(array, steps)).to_pylist())
+    actual = decoded(candidate)
+    observed = normalized(actual.to_pylist())
     # A unique sentinel ensures a missing row differs from a present null.
     pairs = itertools.zip_longest(reference, observed, fillvalue=object())
     unequal = (i for i, (x, y) in enumerate(pairs) if x != y)
     mismatch = next(unequal, None)
+    has_parts = not isinstance(candidate, pa.ChunkedArray) or candidate.num_chunks > 0
     expected_report = {
-        "ok": True, "matches": True, "length": len(candidate), "null_count": candidate.null_count
+        "ok": True, "matches": True, "length": len(candidate),
+        **null_counts(candidate, actual, descriptors=has_parts),
     }
     if diff_limit is not None:
         rows = []

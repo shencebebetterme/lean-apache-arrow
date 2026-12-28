@@ -458,7 +458,10 @@ def empty_schema_tests():
 def explicit_rejections():
     for ty in (
         pa.float64(),
-        pa.dictionary(pa.int8(), pa.string()),
+        pa.dictionary(pa.uint8(), pa.string()),
+        pa.dictionary(pa.int8(), pa.string(), ordered=True),
+        pa.dictionary(pa.int16(), pa.int32()),
+        pa.list_(pa.dictionary(pa.int8(), pa.string())),
         pa.binary(4),
         pa.list_(pa.int32(), 2),
         pa.list_view(pa.uint8()),

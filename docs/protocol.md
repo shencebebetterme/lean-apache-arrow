@@ -34,13 +34,16 @@ Hex encoding is case-insensitive on input and lowercase on output. There is no
 | `length` | Required number of slots in this view. |
 | `offset` | Physical slot index of the first row of this view, default 0. |
 | `validity` | Optional hex bitmap. Missing or null indicates all values are valid. When present, it must cover `offset + length` bits. |
-| `data` | Required hex values buffer for Boolean, integers and Binary layouts. |
+| `data` | Hex values buffer for Boolean, integers and Binary layouts, or the index buffer for a dictionary. |
+| `index_type` | Signed integer type for dictionary keys. |
+| `dictionary` | Separate Binary or LargeBinary descriptor for entries. |
 | `offsets` | Required little-endian signed integer buffer for Binary and List layouts. |
 | `child` | Required descriptor of the underlying child array for List layouts. |
 
 | Layout | Payload interpretation |
 | --- | --- |
 | `bool` | One bit per slot, least significant bit first. |
+| `dictionary` | One signed key per slot, indexing a separate dictionary relative to its own offset. |
 | `int8`, `int16`, `int32`, `int64` | Signed, little-endian, two's complement. |
 | `uint8`, `uint16`, `uint32`, `uint64` | Unsigned, little-endian. |
 | `binary`, `large_binary` | Byte runs delimited by signed 32- or 64-bit offsets. |
@@ -59,11 +62,49 @@ offset may be positive and the terminal offset may fall before padding.
 Unused prefix or suffix offsets are ignored. Validation covers the **entire
 declared view and every declared child** before taking any requested slices.
 
+## Dictionary columns
+
+[Example with independent offsets](../examples/dictionary.json) · [Correct remapping](../examples/dictionary-recode.json) · [Stale dictionary](../examples/dictionary-stale.json)
+
+The transport accepts top-level, unordered dictionaries. Set `type` to
+`dictionary`, `index_type` to `int8`, `int16`, `int32` or `int64`, and `data` to
+the little-endian index bytes. The parent's `offset`, `length` and `validity`
+describe these keys. The `dictionary` field holds a complete `binary` or
+`large_binary` descriptor. The PyArrow adapter also accepts the corresponding
+string types, preserving their UTF-8 bytes.
+
+For a valid key `k`, the reader checks `0 ≤ k < dictionary.length` and visits
+physical slot `dictionary.offset + k`. For a null key, its bytes can contain
+any value. No lookup occurs. An empty dictionary therefore supports an empty
+column or one with all keys null. Every chunk can use a different dictionary
+with the same index and value types.
+
+| Physical index in the example | Stored key | Dictionary slot | Decoded result |
+| ---: | --- | --- | --- |
+| 7 | 0 | 1 | `"41"` |
+| 8 | Masked | None | `null` |
+| 9 | 1 | 2 | `null` |
+| 10 | 2 | 3 | `""` |
+| 11 | 3 | 4 | `"42"` |
+
+The result reports `null_count: 1` for the index bitmap and
+`decoded_null_count: 2` for the logical values. This follows the
+[Arrow dictionary null count rule](https://arrow.apache.org/docs/format/Columnar.html#dictionary-encoded-layout).
+The extra field appears only when there is a dictionary descriptor.
+A raw `chunks: []` carries no type. The file adapter checks its schema
+separately even when no batches exist.
+
+With `--trace`, `bytes` locates the key, `valid` describes the index bitmap
+and `decoded_valid` describes the resulting value. The nested `dictionary`
+trace describes the visited entry or is null for a masked key. Addresses can
+identify categories even under `--summary`. Omit `--trace` to avoid exposing them.
+
 ## Output
 
 In single-input mode a valid result has `ok`, `offset`, `length`, `null_count` and `values`.
-`--summary` omits `values` and counts only the top-level validity bits after
-validation. `--trace` adds one entry per selected row. Byte intervals and
+`--summary` omits `values`. Lean counts top-level validity bits and for
+dictionaries also follows valid keys to count decoded nulls. It skips payload
+decoding in this mode. `--trace` adds one entry per selected row. Byte intervals and
 child intervals are half-open. `validity_bit` is `[byte, bit]` or null for an
 omitted bitmap. `physical_children` includes the child's own offset. Trace
 entries expose slot lengths, including lengths of masked spans.
@@ -78,12 +119,15 @@ output chunks where addresses are observable.
 ## Checking a candidate
 
 [wrong-mask.json](../examples/wrong-mask.json) provides a complete example.
-Both the source and the candidate are validated. Their layouts must match when
-both have descriptors. Logical row equality determines the result. Independent
-materialization, padding, masked bytes and chunk boundaries may differ.
+Both the source and the candidate are validated. Their decoded layouts must
+match when both have descriptors. Logical row equality determines the result.
+Independent materialization, padding, masked bytes and chunk boundaries may
+differ. A dictionary may be remapped to another index width or decoded to
+a plain column with the corresponding value layout.
 
-A successful comparison returns `ok` and `matches` set to true plus `length`
-and `null_count`. A failed comparison includes a zero-based `error.row`
+A successful comparison returns `ok` and `matches` set to true plus the
+candidate's `length`, `null_count` and, for dictionary descriptors,
+`decoded_null_count`. Only decoded values determine row equality. A failed comparison includes a zero-based `error.row`
 and `expected` and `actual` entries. A missing row has `present` set to false.
 A present null has `present` and `null` set to true. By default no payloads
 are displayed. Use `--trace` for the row addresses and the mismatching values,
@@ -143,10 +187,11 @@ An invalid result has `ok: false` and `error` with a stable `code`, diagnostic
 
 | Code | Reason |
 | --- | --- |
-| `layout_mismatch` | The candidate layout differs from the source layout. |
+| `layout_mismatch` | The decoded candidate layout differs from the decoded source layout. |
 | `row_mismatch` | The first output row with unequal contents or presence. |
 | `input` | JSON, fields or hex encoding are invalid for the snapshot schema. |
 | `short_validity`, `short_bits`, `short_values`, `short_offsets` | Insufficient bytes for a declared bitmap or values/offsets buffer. |
+| `negative_index`, `index_out_of_bounds` | A valid signed key is negative or at least the dictionary length. Dictionary layout errors use a path ending in `.dictionary`. |
 | `negative_offset` | A signed offset has its sign bit set. |
 | `offset_out_of_bounds` | A boundary exceeds the byte capacity or child length. |
 | `descending_offsets` | Adjacent boundaries decrease, including at a null slot. |
@@ -172,10 +217,12 @@ fail explicitly, including nested child types when there are no record batches.
 The adapter calls PyArrow's full validation and then uses
 the original buffers for a snapshot. Formatted output compares the resulting
 view with PyArrow's metadata and values unless `--summary` is requested.
+For dictionary columns the adapter captures both sets of buffers and calls
+PyArrow's native dictionary decoder to check counts even under `--summary`.
 
 Use `--candidate FILE` to compare with the entire matching column of a second
 file, even when the source is a single batch. `--candidate-column NAME` can
-select a renamed output. Matching Arrow types are required. The adapter
+select a renamed output. Matching decoded Arrow types are required. The adapter
 independently checks the comparison result and the first difference against
 the native arrays. A row mismatch returns exit status 1.
 Supply `--diff-limit N` for the same report as the Lean CLI, nested under

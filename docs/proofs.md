@@ -46,13 +46,60 @@ a first chunk of length `n` the remainder starts at `start - n` and requests
 `count - (n - start)` rows, using saturating natural subtraction.
 
 `Chunked.slice_correct` and `Chunked.slice_nullCount` prove agreement with
-logical concatenation, including empty chunks and requests beyond the end.
+logical concatenation, including decoded nulls, empty chunks and requests beyond the end.
 `Chunked.same_storage` retains every original column in order.
 `Chunked.rechunk_invariant` states that a rewrite preserving the input logical
-rows also preserves every sliced output and its null count.
+rows also preserves every sliced output and its decoded null count.
 [PyArrow ChunkedArray.slice](https://arrow.apache.org/docs/python/generated/pyarrow.ChunkedArray.html#pyarrow.ChunkedArray.slice)
 can omit empty descriptors. Differential tests compare the nonempty native
 chunk addresses and reconstruct the original chunk numbering for the trace.
+
+## Dictionary-encoded arrays
+
+The [Arrow dictionary layout](https://arrow.apache.org/docs/format/Columnar.html#dictionary-encoded-layout)
+stores integer keys and their validity in the parent. The dictionary has its own
+buffers, length, offset and validity, also visible through the
+[C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html#dictionary-encoded-arrays).
+Entries may repeat or be null.
+
+[DictionaryIndices.validate_iff](../Arrow/Dictionary.lean) relates a linear
+scan to three conditions on the declared parent window. The bitmap must
+cover it, all signed index words must fit in the data buffer, and each valid
+index must be nonnegative and strictly below the dictionary length.
+`DictionaryIndices.WellFormed.target` places the physical target inside the
+dictionary window after adding its own offset. A masked key has no target.
+The index word still requires storage. The checker validates the entire
+declared dictionary, including entries never selected.
+
+[Column.dictionary_lookup](../Arrow/Column.lean) proves that indexing the
+materialized dictionary returns exactly the physical reader's value. Thus
+the fallback for a missing list entry is unreachable for a valid key.
+`Column.null_index` handles the other case. They fit into the existing
+`Column.collect_eq_logical` and `View.check_slice_decode` contracts.
+`Chunked.slice_correct` handles different dictionaries per chunk and
+`Chunked.same_storage` preserves both index and dictionary buffers in the model.
+
+The [dictionary_recode theorem](../Arrow/View.lean) gives a sufficient
+condition for rewriting a dictionary at any index width. For equal-length
+views with equal index validity, choose a map `f` from old keys to new keys.
+Every valid key `k` must become `f(k)`, and looking up `f(k)` in the new
+dictionary must recover the old value for every old dictionary position.
+Then every subsequent slice plan decodes identically. The map can merge
+duplicates. Direct candidate comparison also accepts other rewrites such as
+replacing a valid reference to null by a null index.
+
+[Checked.nullCount_split](../Arrow/NullCount.lean) proves that the decoded
+null count equals the parent bitmap's null count plus the number of valid
+indices whose decoded entries are null. The parent count is the Arrow
+`null_count` field. For ordinary columns both counts coincide.
+The theorem `Column.row_isNull` uses `decodedValid` to distinguish the cases.
+
+The [dictionary tests](../tests/dictionary_diff.py) compare the executable
+against [native dictionary decoding](https://arrow.apache.org/docs/python/generated/pyarrow.DictionaryArray.html#pyarrow.DictionaryArray.dictionary_decode)
+and a separate Python lookup, and include dictionary buffer addresses in native
+slice checks. The [IPC stream demo](../scripts/dictionary_demo.py) exercises
+replacement between batches. PyArrow handles IPC messages and compression.
+The proofs start at the resulting array buffers.
 
 ## Checking an independent output
 
@@ -66,7 +113,7 @@ A missing row is `none`. A present null is `some .null`. Repartitioning,
 padding and bytes under a null can change without changing any logical row.
 
 The CLI separately checks compatible layouts when both inputs have at least
-one descriptor. The file adapter also requires matching Arrow types. These
+one descriptor. The file adapter also requires matching decoded Arrow types. These
 transport checks and the presentation of trace addresses are tested. The
 witness theorem concerns the row index, logical values and earlier prefixes.
 
@@ -125,7 +172,7 @@ the implementation and are separate from the functional correctness proofs.
 
 | Rule | Lean implementation and theorem |
 | --- | --- |
-| [Validity is LSB-first](https://arrow.apache.org/docs/format/Columnar.html#validity-bitmaps). Omitted bitmaps mean all valid. | [Buffers](../Arrow/Buffers.lean) proves `Bitmap.Covers.read` using byte index `i / 8` and bit `i % 8`. `Checked.slice_nullCount` in [NullCount](../Arrow/NullCount.lean) links an independent bitmap scan to the decoded null count. |
+| [Validity is LSB-first](https://arrow.apache.org/docs/format/Columnar.html#validity-bitmaps). Omitted bitmaps mean all valid. | [Buffers](../Arrow/Buffers.lean) proves `Bitmap.Covers.read` using byte index `i / 8` and bit `i % 8`. `Checked.slice_nullCount` in [NullCount](../Arrow/NullCount.lean) links validity scans and dictionary key lookups to the decoded null count. |
 | [Fixed-width primitives](https://arrow.apache.org/docs/format/Columnar.html#fixed-size-primitive-layout) and signed little-endian words. | `loadLE_digits` proves that a word load folds its bytes with radix 256. `WordWidth.signed_range`, `unsigned_range` and `address` prove scalar and buffer bounds. |
 | [Binary offsets](https://arrow.apache.org/docs/format/Columnar.html#variable-size-binary-layout) must be ordered even across nulls. | [Segments](../Arrow/Segments.lean) proves `Segments.validate_iff`, comparing a linear check against a global all-pairs specification. `WellFormed.span_bound` and `disjoint` establish range safety and non-overlap. Nulls may hide nonempty bytes. |
 | [List offsets](https://arrow.apache.org/docs/format/Columnar.html#variable-size-list-layout) refer to child slots. | [Column](../Arrow/Column.lean) handles a child's own window. `Column.WellFormed.addressable` covers every nested address. `Column.collect_eq_logical` proves equivalence by induction on the column tree. |
@@ -139,7 +186,7 @@ recursively checks the whole declared child. It permits padding, nonzero first
 offsets, nonzero child offsets, empty values and hidden nonempty spans. It
 models array buffers after decoding IPC endianness and compression. Null count
 is derived. Supplied metadata counts, UTF-8 validity, IPC framing, alignment,
-dictionary encoding, unions, structs, run-end encoding and ListView or
+IPC dictionary updates, unions, structs, run-end encoding and ListView or
 BinaryView layouts are outside the model. ListView permits out-of-order
 offsets, so applying this adjacency checker to it would be wrong.
 

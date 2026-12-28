@@ -101,7 +101,7 @@ private def integer? : String → Option (WordWidth × Bool)
   | "uint64" => some (.w64, false)
   | _ => none
 
-private def parseColumn (j : Json) : Nat → Except String View
+private def parseColumn (j : Json) (top : Bool) : Nat → Except String View
   | 0 => throw "column nesting exceeds 64 nodes"
   | fuel + 1 => do
     let kind ← (← j.getObjVal? "type").getStr?
@@ -121,8 +121,19 @@ private def parseColumn (j : Json) : Nat → Except String View
       onlyFields j ("child" :: "offsets" :: common)
       let width := if kind == "list" then OffsetWidth.i32 else .i64
       let s := Segments.mk bitmap width (← field j "offsets")
-      let child ← (parseColumn (← j.getObjVal? "child") fuel).mapError ("child: " ++ ·)
+      let child ← (parseColumn (← j.getObjVal? "child") false fuel).mapError ("child: " ++ ·)
       return ⟨.list s child.window child.column, w⟩
+    | "dictionary" =>
+      unless top do throw "only top-level dictionaries are supported"
+      onlyFields j ("index_type" :: "data" :: "dictionary" :: common)
+      let keyType ← (← j.getObjVal? "index_type").getStr?
+      let some (width, true) := integer? keyType
+        | throw "dictionary indices must be signed integers"
+      let keys := DictionaryIndices.mk bitmap width (← field j "data")
+      let values ← (parseColumn (← j.getObjVal? "dictionary") false fuel).mapError
+        ("dictionary: " ++ ·)
+      let .binary .. := values.column | throw "dictionary values must be binary or large_binary"
+      return ⟨.dictionary keys values.window values.column, w⟩
     | "bool" =>
       onlyFields j ("data" :: common)
       return ⟨.boolean bitmap (← field j "data"), w⟩
@@ -142,9 +153,15 @@ private inductive Source where
 private def sameLayout : Column → Column → Bool
   | .binary x _, .binary y _ => decide (x.width = y.width)
   | .list x _ a, .list y _ b => decide (x.width = y.width) && sameLayout a b
+  | .dictionary x _ a, .dictionary y _ b => decide (x.width = y.width) && sameLayout a b
   | .boolean _ _, .boolean _ _ => true
   | .integer _ x p _, .integer _ y q _ => decide (x = y ∧ p = q)
   | _, _ => false
+
+/-- For comparisons, keys can be remapped, widened or decoded away entirely. -/
+private def valueLayout : Column → Column
+  | .dictionary _ _ values => values
+  | c => c
 
 private def parseSource (j : Json) (extra : List String) : Except String Source := do
   if (← j.getObj?).contains "chunks" then
@@ -153,14 +170,14 @@ private def parseSource (j : Json) (extra : List String) : Except String Source 
     let mut views : Array View := #[]
     for chunk in chunks do
       let label := s!"chunks[{views.size}]"
-      let v ← (parseColumn chunk 64).mapError (fun e => s!"{label}: {e}")
+      let v ← (parseColumn chunk true 64).mapError (fun e => s!"{label}: {e}")
       if let some first := views[0]? then
         unless sameLayout first.column v.column do throw s!"{label}: incompatible layout"
       views := views.push v
     return .chunks views
   else
     onlyFields j ("column" :: extra)
-    let v ← (parseColumn (← j.getObjVal? "column") 64).mapError ("column: " ++ ·)
+    let v ← (parseColumn (← j.getObjVal? "column") true 64).mapError ("column: " ++ ·)
     return .single v
 
 private def parse (src : String) (needsCandidate : Bool) : Except String (Source × Plan × Option Source) := do
@@ -195,12 +212,17 @@ private def traceRow (c : Column) (i : Nat) : Json :=
     | .list s cw _ =>
       [("children", bounds (s.boundary i) (s.boundary (i+1))),
        ("physical_children", bounds (cw.offset + s.boundary i) (cw.offset + s.boundary (i+1)))]
+    | .dictionary keys dw values =>
+      let entry := if keys.validity.valid i then traceRow values (dw.offset + keys.slot i) else Json.null
+      [("bytes", bounds (i * keys.width.bytes) ((i+1) * keys.width.bytes)),
+       ("dictionary", entry), ("decoded_valid", c.decodedValid i)]
     | .boolean _ _ => [("value_bit", address i)]
     | .integer _ width _ _ => [("bytes", bounds (i * width.bytes) ((i+1) * width.bytes))]
   Json.mkObj ([("index", (i : Json)), ("valid", c.validity.valid i), ("validity_bit", bitmap)] ++ extra)
 
 private def problem (path : String) : Fault → Json
   | .child f => problem (path ++ ".child") f
+  | .dictionary f => problem (path ++ ".dictionary") f
   | f =>
     let (code, msg) := match f with
       | .shortValidity n => ("short_validity", s!"bitmap must cover {n} slots")
@@ -210,7 +232,11 @@ private def problem (path : String) : Fault → Json
       | .negativeOffset i => ("negative_offset", s!"offset[{i}] has the sign bit set")
       | .outOfBounds i x cap => ("offset_out_of_bounds", s!"offset[{i}] = {x} exceeds {cap}")
       | .descending i a b => ("descending_offsets", s!"offset[{i}] = {a} > offset[{i+1}] = {b}")
+      | .negativeIndex i => ("negative_index", s!"index[{i}] is negative")
+      | .indexOutOfBounds i key n =>
+        ("index_out_of_bounds", s!"index[{i}] = {key} is outside a dictionary of length {n}")
       | .child _ => ("child", "invalid child")
+      | .dictionary _ => ("dictionary", "invalid dictionary")
     Json.mkObj [("code", code), ("path", path), ("message", msg)]
 
 private def failure (e : Json) : Json :=
@@ -224,11 +250,18 @@ private def checkChunks (path : String) (views : Array View) : Except Json Chunk
     | .ok c => checked := checked.push c
   return ⟨checked.toList⟩
 
+private def nullFields (cs : Chunked) : List (String × Json) :=
+  let fields : List (String × Json) := [("null_count", cs.encodedNullCount)]
+  if cs.parts.any (fun c => c.view.column.isDictionary) then
+    ("decoded_null_count", cs.nullCount) :: fields
+  else fields
+
 private def renderChunks (cs : Chunked) (steps : Plan) (summary trace : Bool) : Json := Id.run do
   let result := cs.slice steps
   let windows := result.parts.map fun c => bounds c.view.window.offset c.view.window.length
   let mut fields : List (String × Json) := [("ok", true), ("chunks", Json.arr windows.toArray),
-    ("offset", (cs.selection steps).offset), ("length", result.length), ("null_count", result.nullCount)]
+    ("offset", (cs.selection steps).offset), ("length", result.length)]
+  fields := nullFields result ++ fields
   if !summary then fields := ("values", Json.arr (result.decode.map toValue).toArray) :: fields
   if trace then
     let rows := result.parts.zipIdx.flatMap fun (c, idx) =>
@@ -271,7 +304,7 @@ private def compareResults (source : Source) (steps : Plan) (candidate : Source)
   let x ← asChunks "" source
   let y ← asChunks "candidate." candidate
   if let (some a, some b) := (x.parts.head?, y.parts.head?) then
-    unless sameLayout a.view.column b.view.column do
+    unless sameLayout (valueLayout a.view.column) (valueLayout b.view.column) do
       throw (Json.mkObj [("code", "layout_mismatch"), ("message", "incompatible candidate layout")])
   let (first, extra) : Option Difference × List (String × Json) := match diffLimit with
     | none => (x.compareSlice steps y, [])
@@ -280,8 +313,8 @@ private def compareResults (source : Source) (steps : Plan) (candidate : Source)
       (result.first, [("diff", diffFields result)])
   match first with
   | none =>
-    return (true, Json.mkObj ([("ok", (true : Json)), ("matches", true), ("length", y.length),
-      ("null_count", y.nullCount)] ++ extra))
+    return (true, Json.mkObj ([("ok", (true : Json)), ("matches", true), ("length", y.length)] ++
+      nullFields y ++ extra))
   | some d =>
     let err := Json.mkObj [("code", "row_mismatch"), ("row", d.index),
       ("message", s!"first mismatch at result row {d.index}"),
@@ -309,7 +342,8 @@ def runWithDiff (src : String) (summary trace : Bool) (diffLimit : Option Nat) :
       let result := checked.slice steps
       let w := result.view.window
       let mut fields : List (String × Json) := [("ok", true), ("offset", w.offset),
-        ("length", w.length), ("null_count", result.nullCount)]
+        ("length", w.length)]
+      fields := nullFields ⟨[result]⟩ ++ fields
       if !summary then fields := ("values", Json.arr (result.decode.map toValue).toArray) :: fields
       if trace then fields := ("trace", Json.arr (w.collect (traceRow result.view.column)).toArray) :: fields
       return (true, Json.mkObj fields)

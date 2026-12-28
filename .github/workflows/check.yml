@@ -26,7 +26,7 @@ jobs:
           python-version: "3.13"
       - run: |
           python -m pip install --only-binary=:all: -r requirements-duckdb.txt
-      - name: Check proofs, CLI, PyArrow comparisons and the Parquet diff gate
+      - name: Check proofs, CLI, PyArrow dictionaries, IPC streams and the Parquet diff gate
         run: scripts/check.sh --pyarrow
       - name: Check SQL slice results and exact mismatch counts
         run: python3 scripts/duckdb_demo.py

@@ -135,7 +135,7 @@ For a regression gate, count all changes and bound the diagnostic output.
 ```
 
 In Python, compare a reference label column with predictions in the same order
-and Arrow type. Both inputs can be arrays or chunked arrays.
+and decoded Arrow type. Both inputs can be arrays or chunked arrays.
 
 ```python
 import pyarrow as pa
@@ -153,6 +153,40 @@ Use `--save case.json` to save a reproducer for `arrow-slice`.
 **Snapshots contain complete raw buffers, including masked bytes and rows outside
 the slice.** Keep them private. The JSON transport copies bytes. Only the slice
 operation inside the model changes metadata alone.
+
+## When a category code changes meaning
+
+Two Arrow batches both store keys `[0, 1]`. The first dictionary is `[A, B]`
+and the second is `[B, A]`. The logical rows are `[A, B, B, A]`. A converter
+that keeps the keys and reuses the first dictionary changes two rows.
+The [recoding theorem](docs/proofs.md#dictionary-encoded-arrays) covers key
+remapping, including merging duplicate entries.
+
+```sh
+lake exe arrow-slice --diff-limit 2 examples/dictionary-recode.json
+# matches after remapping to [0, 1, 1, 0] and widening the keys
+lake exe arrow-slice --diff-limit 2 --trace examples/dictionary-stale.json
+# expected exit 1, diff.rows = [2, 3]
+lake exe arrow-slice --trace examples/dictionary.json
+# one null index plus one valid key pointing at null
+# null_count = 1, decoded_null_count = 2
+```
+
+[Replay a real PyArrow IPC stream](scripts/dictionary_demo.py) with a dictionary
+replacement between batches. The demo generates synthetic labels and checks
+an eight-row slice against three outputs. Remapped keys and a plain Parquet
+column both match. A stale dictionary changes rows 4, 5 and 6.
+
+```sh
+.venv/bin/python scripts/dictionary_demo.py --output dictionary-case
+.venv/bin/python scripts/audit.py dictionary-case/labels.stream --column label \
+  --all-batches --slice 1:8 --candidate dictionary-case/stale.stream --summary --diff-limit 2
+# expected exit 1, lean.diff.mismatch_count = 3, lean.diff.rows = [4, 5]
+```
+
+The [dictionary profile](docs/protocol.md#dictionary-columns) accepts unordered
+top-level dictionaries with signed 8/16/32/64-bit keys and Binary, LargeBinary
+or corresponding UTF-8 string values.
 
 ## SQL case study · same row count, different answers
 
@@ -185,15 +219,17 @@ would break that promise by inserting any of those defaults.
 | --- | --- |
 | [Layout checker](Arrow/Segments.lean) | A linear adjacency scan is equivalent to requiring every visible offset pair to be ordered, in range and nonnegative, with sufficient buffer coverage. |
 | [End-to-end theorem](Arrow/View.lean) | Once a view passes, every chain of slices keeps the same column, has in-bounds recursive accesses, and decodes to logical `drop` and `take`. |
-| [Cross-batch slicing](Arrow/Chunked.lean) | A global slice over separate buffers gives the same rows and null count after any change of chunk boundaries that preserves the input rows. |
+| [Cross-batch slicing](Arrow/Chunked.lean) | A global slice over separate buffers gives the same rows and decoded null count after any change of chunk boundaries that preserves the input rows. |
 | [Producer comparison](Arrow/Compare.lean) | A match is equivalent to equality of all logical rows. A mismatch identifies the earliest difference, distinguishing a missing row from a present null. |
 | [Bounded diff](Arrow/Diff.lean) | The scan counts all unequal positions. It lists exactly the first N or all of them if fewer. Repartitioning either input preserves the report. |
 | [Missing data](Arrow/View.lean) | Replacing the bytes of a null binary slot alone cannot change the output of any slice. |
-| [Summary query](Arrow/NullCount.lean) | Counting unset validity bits gives exactly the null count of the logical result without decoding payload values. |
+| [Summary query](Arrow/NullCount.lean) | Encoded nulls come from the parent bitmap. Decoded nulls additionally count valid keys to null entries. Lean uses no value payloads for these counts. |
+| [Dictionary lookup](Arrow/Dictionary.lean) | Every valid key is nonnegative and in range. A masked key never needs a dictionary target. |
+| [Dictionary tests](tests/dictionary_diff.py) | 3,872 slice cases and 4,832 native steps across 16 key/value type pairs, plus 64 remapping, decoding and stale-dictionary comparisons. |
 | [Native differential tests](tests/pyarrow_diff.py) | PyArrow 27.0.0 matched on 3,312 Array and 1,746 ChunkedArray cases across 20 types, 31,056 output rows, 7,002 slice steps, 572 first-witness comparisons, 132 full diffs and 36 file/batch/column checks. A separate 4,097-row IPC-to-Parquet test verifies the count after renaming and rebatching. |
 
 Supported layouts are Boolean, signed and unsigned 8/16/32/64-bit integers,
-Binary, LargeBinary, List and LargeList at arbitrary nesting depth in Lean.
+Binary, LargeBinary, List, LargeList and signed dictionary lookup in Lean.
 The adapter treats strings as UTF-8 bytes. See the [scope and specification
 mapping](docs/proofs.md) for precise assumptions. The claims cover immutable,
 little-endian Lean buffer snapshots. Native lifetimes, parser correctness,

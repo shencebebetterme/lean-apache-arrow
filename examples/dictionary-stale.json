@@ -1,0 +1,18 @@
+{
+  "chunks": [
+    {
+      "type": "dictionary", "index_type": "int8", "length": 2, "data": "0001",
+      "dictionary": {"type": "binary", "length": 2, "offsets": "000000000100000002000000", "data": "4142"}
+    },
+    {
+      "type": "dictionary", "index_type": "int8", "length": 2, "data": "0001",
+      "dictionary": {"type": "binary", "length": 2, "offsets": "000000000100000002000000", "data": "4241"}
+    }
+  ],
+  "candidate": {
+    "column": {
+      "type": "dictionary", "index_type": "int8", "length": 4, "data": "00010001",
+      "dictionary": {"type": "binary", "length": 2, "offsets": "000000000100000002000000", "data": "4142"}
+    }
+  }
+}
