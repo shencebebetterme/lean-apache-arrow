@@ -20,9 +20,11 @@ lake env lean -DwarningAsError=true tests/Audit.lean
 lake env leanchecker --verbose Arrow
 "$PYTHON" tests/test_cli.py
 "$PYTHON" tests/test_certificates.py
+"$PYTHON" tests/test_keyed.py
 
 if (( pyarrow )); then
     "$PYTHON" tests/pyarrow_diff.py
     "$PYTHON" tests/dictionary_diff.py
+    "$PYTHON" tests/keyed_diff.py
     "$PYTHON" scripts/dictionary_demo.py
 fi

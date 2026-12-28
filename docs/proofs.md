@@ -168,6 +168,12 @@ comparing cells. Both decoded lists are materialized. The bound on recorded
 indices does not bound total memory. These complexity observations describe
 the implementation and are separate from the functional correctness proofs.
 
+## Permuted predictions
+
+The [by-ID proof guide](keyed.md#what-the-certificate-proves) covers unique
+ID validation, total gathers, exact changed positions and independently
+replayed block proofs. The same diff scan compares the aligned payloads.
+
 ## Specification to source
 
 | Rule | Lean implementation and theorem |

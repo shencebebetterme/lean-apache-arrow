@@ -41,6 +41,25 @@ import Lean
 #print axioms Arrow.Chunked.changedRows_empty_iff
 #print axioms Arrow.Replay.read_correct
 #print axioms Arrow.Replay.indices_eq
+#print axioms Arrow.KernelSort.sort_eq
+#print axioms Arrow.KernelSort.adaptive_eq
+#print axioms Arrow.Replay.cells_physical
+#print axioms Arrow.Keyed.diagnose_iff
+#print axioms Arrow.Keyed.Table.align_iff
+#print axioms Arrow.Keyed.Table.align_sound
+#print axioms Arrow.Keyed.Aligned.gather_ids
+#print axioms Arrow.Keyed.Aligned.gather_values
+#print axioms Arrow.Keyed.Aligned.movedCount_eq
+#print axioms Arrow.Keyed.Alignment.diff_eq
+#print axioms Arrow.Keyed.Aligned.pair_at
+#print axioms Arrow.Keyed.Aligned.first
+#print axioms Arrow.Keyed.Table.check_iff
+#print axioms Arrow.Keyed.Table.certified
+#print axioms Arrow.Keyed.Certified.positions
+#print axioms Arrow.Keyed.Certified.decision
+#print axioms Arrow.Keyed.Certified.strictly_ordered
+#print axioms Arrow.Keyed.Certified.alignment
+#print axioms Arrow.Replay.keyed_eq
 
 open Lean in
 run_cmd do

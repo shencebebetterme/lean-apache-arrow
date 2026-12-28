@@ -71,3 +71,20 @@ example : encoded.encodedNullCount = 1 ∧ encoded.nullCount = 2 := by decide
 example : (encoded.slice [⟨1, 3⟩]).decode = [.null, .null, .binary []] := by rfl
 example : (Chunked.mk [encoded]).compareSlice [⟨2, 2⟩]
     ⟨[expected.slice [⟨1, 2⟩]]⟩ = none := by rfl
+
+-- A writeback may keep the label sequence exactly while reassigning IDs.
+private def sourceRows : Keyed.Rows :=
+  ⟨[.integer 1003, .integer 1001, .integer 1002, .integer 1004],
+   [.integer 0, .integer 1, .null, .integer 1]⟩
+private def reorderedRows : Keyed.Rows :=
+  ⟨[.integer 1002, .integer 1004, .integer 1001, .integer 1003],
+   [.null, .integer 1, .integer 1, .integer 0]⟩
+
+example : Keyed.assess sourceRows reorderedRows = some ⟨4, []⟩ := by
+  rw [← Replay.assess_eq]; decide +kernel
+example : Keyed.assess sourceRows { reorderedRows with values := sourceRows.values } =
+    some ⟨4, [0, 1, 2]⟩ := by
+  rw [← Replay.assess_eq]; decide +kernel
+example : Keyed.assess sourceRows { reorderedRows with ids := [.integer 1, .integer 1,
+    .integer 2, .integer 3] } = none := by
+  rw [← Replay.assess_eq]; decide +kernel

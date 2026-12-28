@@ -1,12 +1,14 @@
 import Arrow.Snapshot
 
 private def usage := String.intercalate "\n" [
-  "Usage: arrow-slice [--summary] [--trace] [--diff-limit N] [FILE|-]",
-  "       arrow-slice [--summary] [--trace] [--diff-limit N] --jsonl",
-  "       arrow-slice --emit-lean [FILE|-]",
+  "Usage: arrow-slice [--by-id] [--summary] [--trace] [--diff-limit N] [FILE|-]",
+  "       arrow-slice [--by-id] [--summary] [--trace] [--diff-limit N] --jsonl",
+  "       arrow-slice --emit-lean [--by-id] [FILE|-]",
   "",
   "Read one snapshot from a file or stdin. Add a candidate to compare rows.",
   "--jsonl reads one snapshot per line from stdin and reports failures per line.",
+  "--by-id joins two tables on unique integer IDs before checking predictions.",
+  "It reports 10 changed positions by default. Invalid ID sets exit 2.",
   "--summary omits materialized values. --trace reports physical addresses.",
   "--diff-limit N requires a candidate, counts all unequal rows and lists the first N.",
   "N=0 omits indices from the list and keeps the first witness. See docs/protocol.md.",
@@ -18,6 +20,7 @@ private structure Options where
   trace : Bool := false
   stream : Bool := false
   emitLean : Bool := false
+  byId : Bool := false
   diffLimit : Option Nat := none
   file : Option String := none
 
@@ -38,6 +41,9 @@ private def options (args : List String) : Option Options := do
       | "--summary" => opts := { opts with summary := true }
       | "--trace" => opts := { opts with trace := true }
       | "--jsonl" => opts := { opts with stream := true }
+      | "--by-id" =>
+        guard (!opts.byId)
+        opts := { opts with byId := true }
       | "--emit-lean" =>
         guard (!opts.emitLean)
         opts := { opts with emitLean := true }
@@ -48,10 +54,15 @@ private def options (args : List String) : Option Options := do
   guard (!(opts.emitLean && (opts.stream || opts.trace || opts.summary || opts.diffLimit.isSome)))
   return opts
 
-private def process (text : String) (opts : Options) : IO Bool := do
+private def process (text : String) (opts : Options) : IO UInt32 := do
+  if opts.byId then
+    let (status, response) :=
+      Arrow.Snapshot.runKeyed text opts.summary opts.trace (opts.diffLimit.getD 10)
+    IO.println response.compress
+    return status
   let (ok, response) := Arrow.Snapshot.runWithDiff text opts.summary opts.trace opts.diffLimit
   IO.println response.compress
-  return ok
+  return if ok then 0 else 1
 
 def main (args : List String) : IO UInt32 := do
   if args.contains "--help" || args.contains "-h" then
@@ -74,14 +85,15 @@ def main (args : List String) : IO UInt32 := do
       | none | some "-" => (← IO.getStdin).readToEnd
       | some name => IO.FS.readFile name
     if opts.emitLean then
-      match Arrow.Snapshot.certificate input with
+      let render := if opts.byId then Arrow.Snapshot.certificateKeyed else Arrow.Snapshot.certificate
+      match render input with
       | .error message =>
         IO.eprintln s!"arrow-slice: {message}"
         return 2
       | .ok (same, proof) =>
         IO.println proof
         return if same then 0 else 1
-    return if ← process input opts then 0 else 1
+    process input opts
   catch e =>
     IO.eprintln s!"arrow-slice: {e}"
     return 2

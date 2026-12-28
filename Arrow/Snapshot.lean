@@ -364,4 +364,92 @@ def runWithDiff (src : String) (summary trace : Bool) (diffLimit : Option Nat) :
 def run (src : String) (summary trace : Bool) : Bool × Json :=
   runWithDiff src summary trace none
 
+/-! Sample-keyed comparisons. All four columns are independently validated.
+    The original positional comparison and its snapshot schema are unchanged. -/
+
+private def tableSources (j : Json) : Except String (Source × Source) := do
+  onlyFields j ["ids", "values"]
+  let ids ← (parseSource (← j.getObjVal? "ids") []).mapError ("ids: " ++ ·)
+  let values ← (parseSource (← j.getObjVal? "values") []).mapError ("values: " ++ ·)
+  return (ids, values)
+
+private def inputProblem (msg : String) : Json :=
+  Json.mkObj [("code", "input"), ("message", msg)]
+
+private def readTable (side : String) (j : Json) : Except Json Keyed.Table := do
+  let data ← (j.getObjVal? side >>= tableSources).mapError (fun e => inputProblem (side ++ ": " ++ e))
+  let ids ← asChunks (side ++ ".ids.") data.1
+  if let some c := ids.parts.head? then
+    let .integer .. := c.view.column
+      | throw (inputProblem (side ++ ".ids requires an integer column"))
+  let values ← asChunks (side ++ ".values.") data.2
+  return ⟨ids, values⟩
+
+private def sideName : Keyed.Side → String
+  | .expected => "expected"
+  | .candidate => "candidate"
+
+private def keyProblem : Keyed.Issue → Json
+  | .ragged s n m =>
+    Json.mkObj [("code", "column_length"), ("side", sideName s),
+      ("id_length", n), ("value_length", m), ("message", "ID and value lengths differ")]
+  | .invalidId s i =>
+    Json.mkObj [("code", "null_id"), ("side", sideName s), ("row", i),
+      ("message", "a null ID cannot identify a row")]
+  | .duplicate s i j =>
+    Json.mkObj [("code", "duplicate_id"), ("side", sideName s), ("first_row", i), ("row", j),
+      ("message", "a repeated ID prevents a one-to-one join")]
+  | .missing i =>
+    Json.mkObj [("code", "missing_id"), ("side", "expected"), ("row", i),
+      ("message", "this ID is absent from the candidate")]
+  | .unexpected j =>
+    Json.mkObj [("code", "unexpected_id"), ("side", "candidate"), ("row", j),
+      ("message", "this ID is absent from the expected table")]
+
+/-- ID comparisons also accept widened integer predictions. Both sides
+    decode to mathematical integers before comparison, without casting. -/
+private def compatiblePrediction : Column → Column → Bool
+  | .integer .., .integer .. => true
+  | a, b => sameLayout (valueLayout a) (valueLayout b)
+
+private def readAligned (src : String) :
+    Except Json (Keyed.Table × Keyed.Table × Keyed.Alignment) := do
+  let j ← (parseJson src).mapError inputProblem
+  let _ ← (onlyFields j ["expected", "candidate"]).mapError inputProblem
+  let x ← readTable "expected" j
+  let y ← readTable "candidate" j
+  if let (some a, some b) := (x.values.parts.head?, y.values.parts.head?) then
+    unless compatiblePrediction a.view.column b.view.column do
+      throw (Json.mkObj [("code", "layout_mismatch"), ("message", "incompatible prediction layout")])
+  let alignment ← (x.align y).mapError keyProblem
+  return (x, y, alignment)
+
+def certificateKeyed (src : String) : Except String (Bool × String) := do
+  let (x, y, aligned) ← (readAligned src).mapError Json.compress
+  return Certificate.renderKeyed x y aligned.verdict
+
+/-- Unlike a value mismatch (status 1), invalid IDs yield no comparison
+    and return status 2. A summary never emits IDs or prediction payloads. -/
+def runKeyed (src : String) (summary trace : Bool) (limit : Nat) : UInt32 × Json := Id.run do
+  match readAligned src with
+  | .error e => return (2, failure e)
+  | .ok (x, y, aligned) =>
+    let report := aligned.diff limit
+    let fields : List (String × Json) :=
+      [("moved_count", aligned.movedCount), ("diff", diffFields report)]
+    match report.first with
+    | none => return (0, Json.mkObj (("ok", true) :: ("matches", true) :: fields))
+    | some d =>
+      let some pair := aligned.pairs[d.index]?
+        | return (2, failure (inputProblem "invalid alignment result"))
+      let j := pair.2.2
+      let mut details : List (String × Json) := [
+        ("code", "row_mismatch"), ("row", d.index), ("candidate_row", j),
+        ("message", "different predictions for the same ID"),
+        ("expected", reportSide x.values d.index d.expected summary trace),
+        ("actual", reportSide y.values j d.actual summary trace)]
+      if trace && !summary then details := ("id", Keyed.key pair.1) :: details
+      return (1, Json.mkObj (("ok", false) :: ("matches", false) ::
+        ("error", Json.mkObj details) :: fields))
+
 end Arrow.Snapshot

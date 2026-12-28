@@ -1,6 +1,6 @@
 # Lean Arrow
 
-[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md)
+[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md)
 
 **Check a zero-copy slice down to its bitmap bit and byte range.** A column
 adapter can return the right number of rows while quietly turning a null into an
@@ -8,6 +8,25 @@ empty string. Lean Arrow gives engineers a reference reader for raw buffers and
 a theorem explaining when a metadata-only slice preserves the logical values.
 
 ![Validity crosses a byte boundary. Physical slot 8 is null over two hidden bytes. Slot 9 is valid and empty.](docs/validity-boundary.svg)
+
+## Did every prediction stay with its ID?
+
+The [valid example](examples/keyed-shuffled.json) moves all four samples
+and preserves their predictions. In the [broken example](examples/keyed-stale.json)
+the prediction vector stays byte-for-byte identical. Three samples receive
+the wrong value because only the IDs moved.
+
+```sh
+lake build
+.lake/build/bin/arrow-slice --by-id examples/keyed-shuffled.json
+.lake/build/bin/arrow-slice --by-id --trace examples/keyed-stale.json
+# Expected exit 1. Changed rows [0, 1, 2]. Source row 0 and candidate row 3 share ID 1003.
+```
+
+The [partitioned file adapter](docs/keyed.md) checks every ID and value
+against PyArrow.take. Reject duplicate, null, extra or missing IDs before
+comparing predictions. Use `--certify DIR` for a replayable proof of the
+exact assignment across all partitions, including every changed row.
 
 ## Reproduce the boundary case
 

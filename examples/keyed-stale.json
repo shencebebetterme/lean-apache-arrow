@@ -1,0 +1,13 @@
+{
+  "expected": {
+    "ids": {"column": {"type": "int16", "length": 4, "data": "eb03e903ea03ec03"}},
+    "values": {"column": {"type": "int8", "length": 4, "validity": "0b", "data": "00010701"}}
+  },
+  "candidate": {
+    "ids": {"chunks": [
+      {"type": "int16", "length": 2, "data": "ea03ec03"},
+      {"type": "int16", "length": 2, "data": "e903eb03"}
+    ]},
+    "values": {"column": {"type": "int8", "length": 4, "validity": "0b", "data": "00010701"}}
+  }
+}

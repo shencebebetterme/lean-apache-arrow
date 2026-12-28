@@ -1,10 +1,25 @@
 # Lean Arrow · 用 Lean 验证 Arrow 零拷贝切片
 
-[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md)
+[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md)
 
 一列数据切片后，行数正确，内容也可能出错。例如，读取器若忘了给有效性位图加上列的物理偏移，就会把 null 当成有效数据。这个项目提供一个从原始缓冲区读取值的 Lean 参考实现，配套给出切片等价性证明和 PyArrow 对照工具。
 
 ![切片跨过位图字节边界。槽 8 有两个字节但为 null，槽 9 是有效空串。](docs/validity-boundary.svg)
+
+## 并行回写后，每条预测还属于原来的样本吗？
+
+[正确样本](examples/keyed-shuffled.json)的四行全部换位，ID 与预测仍然一一对应。
+[错误样本](examples/keyed-stale.json)保留了逐字节相同的预测列，仅打乱 ID，就让三个样本拿到了错误结果。
+
+```sh
+lake build
+.lake/build/bin/arrow-slice --by-id examples/keyed-shuffled.json
+.lake/build/bin/arrow-slice --by-id --trace examples/keyed-stale.json
+# 预期退出码 1。差异行为 [0, 1, 2]，首个差异是原表第 0 行、候选第 3 行，ID 为 1003。
+```
+
+[分区文件接口](docs/keyed.md)先拒绝空 ID、重复、缺失及多余的 ID，再与 PyArrow.take 逐行核对。
+加上 `--certify DIR` 即可生成可独立回放的 Lean 证明，覆盖所有分区以及完整的差异行清单。
 
 ## 三行就能暴露两种错误
 

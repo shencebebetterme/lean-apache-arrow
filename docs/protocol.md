@@ -116,6 +116,12 @@ batch numbering even if PyArrow elides them. Trace entries include the original
 zero-based `chunk` number. The adapter compares native addresses for nonempty
 output chunks where addresses are observable.
 
+## Keyed tables
+
+Use [the by-ID protocol](keyed.md) when records may arrive out of order.
+It checks the entire ID set and payload assignment across candidate partitions.
+The following positional protocol and its exit codes are unchanged.
+
 ## Checking a candidate
 
 [wrong-mask.json](../examples/wrong-mask.json) provides a complete example.

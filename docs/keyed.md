@@ -1,0 +1,174 @@
+# Audit a prediction table by ID
+
+A worker may finish early and write its partition first. A correct writeback
+can then change almost every row position. A different failure keeps the
+prediction vector byte-for-byte and reorders only its IDs. Comparing lengths,
+histograms or even the two prediction vectors misses that failure.
+
+## Four rows to reproduce the difference
+
+| Expected ID | Expected prediction | Candidate row | Correct writeback | Stale prediction |
+| ---: | ---: | ---: | ---: | ---: |
+| 1003 | 0 | 3 | 0 | 1 |
+| 1001 | 1 | 2 | 1 | null |
+| 1002 | null | 0 | null | 0 |
+| 1004 | 1 | 1 | 1 | 1 |
+
+The candidate ID order is `[1002, 1004, 1001, 1003]`. All four positions
+move. The [correct](../examples/keyed-shuffled.json) writeback has no
+differences. The [stale](../examples/keyed-stale.json) prediction vector
+is identical to the expected one in storage order. Three ID/value pairs
+are wrong.
+
+```sh
+lake build
+.lake/build/bin/arrow-slice --by-id examples/keyed-shuffled.json
+.lake/build/bin/arrow-slice --by-id --trace --diff-limit 2 examples/keyed-stale.json
+# Expected exit 1. First mismatch at source row 0, candidate row 3, ID 1003.
+# diff = {"actual_length":4,"expected_length":4,"mismatch_count":3,"rows":[0,1]}
+```
+
+## Check complete partitioned files
+
+Install the [PyArrow dependency](../requirements-pyarrow.txt) for the adapter.
+The Lean executable and standalone certificate checker use no Python packages.
+
+```sh
+.venv/bin/python scripts/keyed.py expected.parquet --id sample_id --column prediction \
+  --candidate part-2.parquet --candidate part-1.parquet \
+  --candidate-id request_id --candidate-column label --diff-limit 5 --save comparison.json
+.lake/build/bin/arrow-slice --by-id --summary comparison.json
+python3 scripts/certify.py --by-id comparison.json --output evidence
+```
+
+Use `--certify evidence` on the first command for integrated checking.
+The adapter reads complete IPC files, streams, Feather or Parquet columns.
+The expected table has a single input file and may contain many batches.
+Repeat `--candidate` to concatenate partitions in argument order. The
+candidate columns default to the expected names. Each column must have one
+physical Arrow type across all its partitions. Keep the files immutable
+during a run. IDs and values are read from the same mapped file in two passes.
+
+```python
+from pathlib import Path
+from scripts.keyed import check_files, check_keyed
+
+report = check_files(
+    Path("expected.parquet"), [Path("part-2.parquet"), Path("part-1.parquet")],
+    id_column="sample_id", column="prediction",
+    candidate_id="request_id", candidate_column="label", diff_limit=5,
+    certificate_dir=Path("evidence"),
+)
+# The equivalent in-memory API accepts pyarrow.Array and pyarrow.ChunkedArray.
+report = check_keyed(expected_ids, predictions, candidate_ids, labels, diff_limit=5)
+```
+
+The Python wrapper returns `ok`, `pyarrow`, `input_rows`, `candidate_rows`
+and a nested native `lean` report. When requested, `certificate` contains the
+complete replay record. Invalid keys return the native diagnostic without
+a certificate. An incompatible PyArrow type or an I/O, oracle or proof
+failure raises an exception in Python. The CLI reports those failures on stderr.
+
+The independent check builds a Python dictionary of unique integer IDs and
+uses [PyArrow take](https://arrow.apache.org/docs/python/generated/pyarrow.compute.take.html)
+on both candidate columns. It verifies the recovered IDs, moved count,
+mismatch count, bounded indices and first mismatch. Certification additionally
+checks the **entire** list of mismatches against this reference.
+
+## Snapshot schema and result
+
+A native `--by-id` snapshot contains exactly two tables, `expected` and
+`candidate`. Each table contains `ids` and `values`. Each column uses
+either `{"column": descriptor}` or `{"chunks": [descriptor, ...]}` from
+the [buffer protocol](protocol.md). Arbitrary offsets, empty chunks and
+independent boundaries are allowed. Select windows in the descriptors.
+Nested slice plans and nested candidates are rejected.
+
+* IDs must be non-null signed or unsigned 8/16/32/64-bit integers, unique
+  within each table. The ID sets must agree exactly. The adapter also checks
+  the Arrow schema of a zero-batch file. A native empty chunk list has no
+  physical type to inspect.
+* The value column must have one slot per ID. Null predictions are valid
+  payloads. A null differs from an empty value. Top-level integers of
+  different widths or signedness are compared as mathematical integers
+  without a cast. A signed -1 differs from unsigned 255. Other layouts use
+  [the ordinary decoded value rules](protocol.md#checking-a-candidate).
+  The Python adapter additionally requires equal decoded PyArrow types for
+  these other layouts. Floating point, string IDs, compound keys, repeated
+  IDs, fuzzy matching and many-to-one joins are outside this profile.
+* At any `--diff-limit N`, `diff` gives both complete lengths, the exact
+  `mismatch_count` and up to N differing indices in increasing **expected**
+  order. The default is 10. `moved_count` counts IDs at a different position,
+  independent of whether their values changed. All positions are zero-based.
+* A value difference adds `error.code = "row_mismatch"`, `row`, `candidate_row`,
+  `expected` and `actual`. The first witness remains available at N = 0.
+  Candidate positions are global across files. `--trace` reveals the first
+  differing ID, values and physical prediction addresses. `--summary` hides
+  IDs and values even with `--trace`. Standard reports omit payloads and IDs.
+* A rejected comparison has no `diff`. `column_length` reports unequal
+  ID/value lengths. `null_id` gives the first null. `duplicate_id` gives
+  `first_row` and `row` for the smallest repeated key on that side.
+  `missing_id` identifies an expected row and `unexpected_id` a candidate
+  row. A set mismatch reports the smallest key in the symmetric difference.
+  Diagnostics identify a side without printing the offending ID.
+
+Single-case exit codes are 0 for a match, 1 for a compared mismatch, and
+2 for invalid input or tooling failure. Native `--jsonl` keeps the existing
+per-line result contract. Native `--by-id --emit-lean` only emits proof source.
+Run the certificate checker to verify it.
+
+## What the certificate proves
+
+All Lean names below belong to `Arrow.Keyed` unless qualified.
+
+1. [Keys.lean](../Arrow/Keys.lean) defines `Rows.Valid` and `Compatible`.
+   `diagnose_iff` proves the shape, non-null integer, uniqueness and
+   key-set checks succeed exactly on compatible tables.
+2. [Gather.lean](../Arrow/Gather.lean) sorts each side by numeric ID, pairs
+   their entries and restores source order. `Table.align_sound` and
+   `Table.align_iff` connect this computation to the original logical rows.
+   `Aligned.permutation`, `gather_ids` and `gather_values` prove a one-to-one
+   take in bounds. Each candidate row occurs once. Gathering the candidate
+   IDs recovers the expected IDs. `movedCount_eq` counts non-fixed points.
+3. [Keyed.lean](../Arrow/Keyed.lean) links the bounded native scan to the
+   complete verdict through `Alignment.diff_eq`. `Aligned.first` proves the
+   first mismatch addresses actual entries for one shared ID, even at limit
+   zero. `Certified.positions` proves that an index is reported exactly
+   when the expected ID/value pair at that position is absent from the
+   entire candidate. `Certified.strictly_ordered` excludes repeated indices.
+   `Certified.decision` equates an empty mismatch list with permutation of
+   the complete ID/value pairs.
+4. [Replay.lean](../Arrow/Replay.lean) checks the physical bytes of each
+   chunk against a concrete list independently in the kernel. `cells_physical`
+   composes these local proofs. The final join proof covers **all chunks
+   together**, including duplicate IDs across partition boundaries.
+   [KernelSort.lean](../Arrow/KernelSort.lean) proves its structurally recursive
+   evaluator and already-ordered shortcut equal to the library merge sort.
+   `Replay.keyed_eq` links replay to the same check used in the native library.
+
+`--certify DIR` creates a new private directory after replay with `snapshot.json`,
+`Proof.lean` and `report.json`. The report includes `matches`, `moved_count`,
+the full `diff` (all indices regardless of `--diff-limit`), SHA-256 digests of
+the snapshot and proof, seven `ArrowKeyedCase` theorem roots and the checked
+declaration count. Lean, leanchecker and Nanoda check the proof. Both a
+match and a mismatch are certifiable. A mismatch proves the absence of
+a permutation preserving every ID/value pair.
+
+```sh
+python3 scripts/certify.py --by-id evidence/snapshot.json --output replay
+```
+
+The proof begins at literal bytes. It does not establish which model or
+file produced them, nor the correctness of input parsing, diagnostic
+serialization or the model. Use stable IDs assigned before sharding and
+an independently trusted reference. The tool cannot detect an error shared
+by both tables. **Snapshots and proof sources contain all bytes**, including
+hidden, masked and out-of-window content. `--summary` does not redact files.
+
+Native alignment sorts lists, then performs a linear comparison. The adapter
+also materializes complete Arrow columns, a snapshot, an independent hash
+join and gathered arrays. A bounded report does not bound memory. The
+adapter uses Parquet batches of 128 rows during certification and 65,536
+otherwise. Override with `--batch-size`. IPC and in-memory arrays retain
+their original chunks. Large concrete proofs can exhaust memory. Use
+the native comparison on large files and replay bounded cases as needed.

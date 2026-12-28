@@ -87,4 +87,75 @@ def render (source : Chunked) (steps : Plan) (candidate : Chunked) : Bool × Str
     decision, "", "#print axioms positions", "#print axioms decision",
     "end ArrowCase"])
 
+private def cell : Cell → String
+  | .null => ".null"
+  | .integer v => s!".integer ({v})"
+  | .boolean v => s!".boolean {v}"
+  | .binary data => s!".binary {data}"
+  | .list values => ".list [" ++ String.intercalate ", " (values.map cell) ++ "]"
+
+/-- Each checked Arrow chunk has a separate kernel proof linking its
+    concrete buffer bytes to the list used by the global sort/merge. -/
+private def blocks (name : String) (cs : Chunked) : String :=
+  let parts := cs.parts.zipIdx.map fun (c, i) =>
+    let n := s!"{name}{i}"
+    let v := c.view
+    let items := String.intercalate ", " (c.decode.map cell)
+    let code := String.intercalate "\n" [
+      s!"def {n}View : View :=\n  ⟨{column v.column}, {window v.window}⟩",
+      s!"def {n} : Replay.Block :=",
+      s!"  ⟨⟨{n}View, (Column.validate_iff {n}View.column {n}View.window).mp (by decide +kernel)⟩,",
+      s!"   [{items}], (Cell.equalList_iff _ _).mp (by decide +kernel)⟩"]
+    (code, n)
+  let defs := String.intercalate "\n\n" (parts.map Prod.fst)
+  let refs := String.intercalate ", " (parts.map Prod.snd)
+  defs ++ s!"\n\ndef {name} : Chunked := Replay.physical [{refs}]"
+
+/-- A keyed proof includes all four physical columns, integer ID validity,
+    a one-to-one gather and a characterization of every lost ID/value pair. -/
+def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict) : Bool × String :=
+  let decision := if v.changed.isEmpty then
+      "theorem decision : source.logical.entries.Perm candidate.logical.entries :=\n" ++
+      "  result.decision.mp (by rfl)"
+    else
+      "theorem decision : ¬source.logical.entries.Perm candidate.logical.entries := by\n" ++
+      "  intro same\n" ++
+      "  have impossible := result.decision.mpr same\n" ++
+      "  cases impossible"
+  (v.changed.isEmpty, String.intercalate "\n" [
+    "import Arrow", "",
+    "-- Full physical snapshots. Keep IDs, predictions and hidden bytes private.",
+    "open Arrow Arrow.Keyed", "namespace ArrowKeyedCase", "",
+    "set_option maxRecDepth 65536", "set_option maxHeartbeats 50000000", "",
+    blocks "sourceIds" source.ids, "", blocks "sourceValues" source.values, "",
+    blocks "candidateIds" candidate.ids, "", blocks "candidateValues" candidate.values, "",
+    "def source : Table := ⟨sourceIds, sourceValues⟩",
+    "def candidate : Table := ⟨candidateIds, candidateValues⟩",
+    s!"def verdict : Verdict := ⟨{v.movedCount}, {v.changed}⟩", "",
+    s!"theorem statistics : source.ids.length = {source.ids.length} ∧",
+    s!"    source.values.length = {source.values.length} ∧",
+    s!"    candidate.ids.length = {candidate.ids.length} ∧",
+    s!"    candidate.values.length = {candidate.values.length} := by decide +kernel", "",
+    "theorem checked : source.check candidate = some verdict := by",
+    "  rw [← Replay.keyed_eq]",
+    "  unfold Replay.keyed source candidate sourceIds sourceValues candidateIds candidateValues",
+    "  simp only [Replay.cells_physical]",
+    "  decide +kernel", "",
+    "theorem result : Certified source.logical candidate.logical verdict :=",
+    "  Table.certified checked", "",
+    "theorem keys : Compatible source.logical candidate.logical := result.compatible", "",
+    "theorem alignment :",
+    "    ∃ indices : List Nat, indices.Perm (List.range candidate.logical.values.length) ∧",
+    "      gather indices candidate.logical.ids = source.logical.ids.map some ∧",
+    "      indices.zipIdx.countP (fun p => p.1 != p.2) = verdict.movedCount ∧",
+    "      ∀ i, i ∈ verdict.changed ↔ (source.logical.values.map some)[i]? ≠",
+    "        (gather indices candidate.logical.values)[i]? :=",
+    "  result.alignment", "",
+    "theorem positions (i : Nat) :",
+    "    i ∈ verdict.changed ↔ ∃ p, source.logical.entries[i]? = some p ∧",
+    "      p ∉ candidate.logical.entries :=",
+    "  result.positions i", "",
+    decision, "", "#print axioms alignment", "#print axioms positions", "#print axioms decision",
+    "end ArrowKeyedCase"])
+
 end Arrow.Certificate
