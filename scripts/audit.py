@@ -31,10 +31,10 @@ def layout(ty: pa.DataType) -> str:
         return "bool"
     if pa.types.is_integer(ty):
         return str(ty)
-    if pa.types.is_list(ty):
-        return "list"
-    if pa.types.is_large_list(ty):
-        return "large_list"
+    if pa.types.is_list(ty) or pa.types.is_large_list(ty):
+        # Even an IPC schema with zero record batches has a child type.
+        layout(ty.value_type)
+        return "list" if pa.types.is_list(ty) else "large_list"
     raise ValueError(f"unsupported Arrow type {ty}")
 
 
@@ -64,6 +64,9 @@ def snapshot(array: pa.Array | pa.ChunkedArray, steps: list[tuple[int, int]]) ->
         raise ValueError("only little-endian PyArrow buffers are supported")
     array.validate(full=True)
     if isinstance(array, pa.ChunkedArray):
+        # No chunk means column() cannot enforce the supported profile.
+        if array.num_chunks == 0:
+            layout(array.type)
         return {"chunks": [column(chunk) for chunk in array.chunks], "slices": steps}
     return {"column": column(array), "slices": steps}
 

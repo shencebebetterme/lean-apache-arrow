@@ -122,7 +122,8 @@ buffers, so use bounded inputs. IPC files and streams use
 record batches as stored. Parquet and Feather v1 use PyArrow batches with a
 default maximum of 65,536 rows, adjustable by `--batch-size`. Feather v2 uses IPC.
 Strings and large strings use their physical binary layout. Unsupported types
-fail explicitly. The adapter calls PyArrow's full validation and then uses
+fail explicitly, including nested child types when there are no record batches.
+The adapter calls PyArrow's full validation and then uses
 the original buffers for a snapshot. Formatted output compares the resulting
 view with PyArrow's metadata and values unless `--summary` is requested.
 

@@ -330,6 +330,38 @@ def file_tests():
             raise AssertionError("failed to identify incorrect IPC-to-Parquet mask")
 
 
+def empty_schema_tests():
+    """A zero-batch file must make the same type decision as a populated one."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "empty.arrow"
+        for ty, supported in [
+            (pa.float64(), False),
+            (pa.list_(pa.float64()), False),
+            (pa.large_list(pa.list_(pa.binary(4))), False),
+            (pa.large_list(pa.list_(pa.int16())), True),
+        ]:
+            chunks = pa.chunked_array([], type=ty)
+            try:
+                result = audit.check_array(chunks, [])
+            except ValueError as err:
+                if supported or "unsupported Arrow type" not in str(err):
+                    raise
+            else:
+                if not supported or result["lean"]["values"] != []:
+                    raise AssertionError(f"unexpected check of zero chunks for {ty}")
+            with pa.ipc.new_file(str(path), pa.schema([("x", ty)])):
+                pass
+            args = [sys.executable, audit.ROOT / "scripts/audit.py", path, "--column", "x", "--all-batches"]
+            for extra in ([], ["--candidate", path]):
+                proc = subprocess.run(args + extra, text=True, capture_output=True, timeout=30)
+                if supported:
+                    if proc.returncode or not json.loads(proc.stdout)["ok"]:
+                        raise AssertionError(proc)
+                elif proc.returncode != 1 or "unsupported Arrow type" not in proc.stderr:
+                    raise AssertionError(f"zero-batch file of type {ty} was not rejected: {proc}")
+    print("Zero-batch columns and candidates checked for four primitive and nested types")
+
+
 def explicit_rejections():
     for ty in (
         pa.float64(),
@@ -348,6 +380,7 @@ def explicit_rejections():
 
 if __name__ == "__main__":
     explicit_rejections()
+    empty_schema_tests()
     differential()
     differential(chunked=True)
     candidate_tests()
