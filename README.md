@@ -1,13 +1,10 @@
 # Lean Apache Arrow
 
-[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md) · [Batch membership](docs/batches.md) · [Multi-model joins](docs/panel.md) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
+[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md) · [Batch membership](docs/batches.md) · [Multi-model joins](docs/panel.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
-**Check a zero-copy slice down to its bitmap bit and byte range.** A column
-adapter can return the right number of rows while quietly turning a null into an
-empty string. Lean Arrow gives engineers a reference reader for raw buffers and
-a theorem explaining when a metadata-only slice preserves the logical values.
+Read Arrow buffers in Lean 4 and check whether a zero-copy slice preserves logical values. For inference pipelines, compare predictions by sample ID and verify the exact Arrow take vector used to restore row order.
 
-![Validity crosses a byte boundary. Physical slot 8 is null over two hidden bytes. Slot 9 is valid and empty.](docs/validity-boundary.svg)
+[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-apache-arrow)
 
 ## Did every prediction stay with its ID?
 
@@ -196,6 +193,15 @@ to audit which row groups contributed to a query result.
 A separate million-row synthetic Parquet test moves 999,992 IDs. Lean's executable,
 PyArrow and DuckDB agree on all 100 injected changes. The concrete proofs
 start at the Arrow buffers. The larger stress test runs without a certificate.
+
+## A slice crossing a bitmap byte
+
+**Check a zero-copy slice down to its bitmap bit and byte range.** A column
+adapter can return the right number of rows while quietly turning a null into an
+empty string. Lean Arrow gives engineers a reference reader for raw buffers and
+a theorem explaining when a metadata-only slice preserves the logical values.
+
+![Validity crosses a byte boundary. Physical slot 8 is null over two hidden bytes. Slot 9 is valid and empty.](docs/validity-boundary.svg)
 
 ## Reproduce the boundary case
 

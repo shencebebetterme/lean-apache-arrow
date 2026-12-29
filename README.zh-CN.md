@@ -1,10 +1,10 @@
 # Lean Apache Arrow · Apache Arrow 零拷贝切片
 
-[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md) · [批内同伴检查](docs/batches.md) · [多模型联结](docs/panel.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
+[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md) · [批内同伴检查](docs/batches.md) · [多模型联结](docs/panel.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
-一列数据切片后，行数正确，内容也可能出错。例如，读取器若忘了给有效性位图加上列的物理偏移，就会把 null 当成有效数据。这个项目提供一个从原始缓冲区读取值的 Lean 参考实现，配套给出切片等价性证明和 PyArrow 对照工具。
+用 Lean 4 读取 Arrow 缓冲区，验证零拷贝切片是否保留逻辑值。对推理流水线，可按样本 ID 对照预测，并核验恢复行顺序时实际使用的 Arrow 索引向量。
 
-![切片跨过位图字节边界。槽 8 有两个字节但为 null，槽 9 是有效空串。](docs/validity-boundary.svg)
+[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-apache-arrow)
 
 ## 并行回写后，每条预测还属于原来的样本吗？
 
@@ -181,6 +181,12 @@ python3 -m venv .venv
 第二条命令核对原文件内容摘要、分区顺序、所选列、批大小、PyArrow 版本、精确快照、重排索引及证明。完整 IPC 输入拒绝结束标记后的多余字节。`--take` 核对整列 int64 行号。单独的 JSON 核验只绑定快照。当前验证器适用于普通按 ID 比对，token 和批次模式仍使用各自的接口。
 
 这两条命令均应返回 1，表示有差异。返回 0 表示逐个 ID 对应的值完全一致，返回 2 表示 ID 无法一一对应、输入无效或证书检查失败。快照和证明文件包含原始数据及被掩码隐藏的内容，请放在私有目录。
+
+## 切片跨越位图字节边界
+
+一列数据切片后，行数正确，内容也可能出错。例如，读取器若忘了给有效性位图加上列的物理偏移，就会把 null 当成有效数据。这个项目提供一个从原始缓冲区读取值的 Lean 参考实现，配套给出切片等价性证明和 PyArrow 对照工具。
+
+![切片跨过位图字节边界。槽 8 有两个字节但为 null，槽 9 是有效空串。](docs/validity-boundary.svg)
 
 ## 三行就能暴露两种错误
 
