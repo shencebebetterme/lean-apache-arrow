@@ -1,4 +1,4 @@
-name = "lean-arrow"
+name = "lean-apache-arrow"
 version = "0.1.0"
 defaultTargets = ["Arrow", "arrow-slice", "arrow-panel"]
 

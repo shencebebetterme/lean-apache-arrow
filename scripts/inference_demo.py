@@ -76,7 +76,7 @@ def train():
     )
     model = helper.make_model(
         graph, ir_version=10, opset_imports=[helper.make_opsetid("", 19)],
-        producer_name="lean-arrow", doc_string=json.dumps(CREDIT, sort_keys=True),
+        producer_name="lean-apache-arrow", doc_string=json.dumps(CREDIT, sort_keys=True),
     )
     onnx.checker.check_model(model, full_check=True)
     return model.SerializeToString(), ids, features[ids].astype(np.float32), reference

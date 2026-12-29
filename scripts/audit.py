@@ -476,7 +476,7 @@ def main() -> int:
     parser.add_argument("--save", type=Path, help="save ALL raw buffers to a new private snapshot file")
     args = parser.parse_args()
     if not EXE.is_file():
-        parser.error("run lake build in lean-arrow first")
+        parser.error("run lake build in lean-apache-arrow first")
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
     if args.candidate_column is not None and args.candidate is None:
