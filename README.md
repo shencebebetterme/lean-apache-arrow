@@ -1,6 +1,6 @@
-# Lean Arrow
+# Lean Apache Arrow
 
-[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md) · [Batch membership](docs/batches.md) · [Multi-model joins](docs/panel.md)
+[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md) · [Batch membership](docs/batches.md) · [Multi-model joins](docs/panel.md) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
 
 **Check a zero-copy slice down to its bitmap bit and byte range.** A column
 adapter can return the right number of rows while quietly turning a null into an

@@ -1,6 +1,6 @@
-# Lean Arrow · 用 Lean 验证 Arrow 零拷贝切片
+# Lean Apache Arrow · Apache Arrow 零拷贝切片
 
-[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md) · [批内同伴检查](docs/batches.md) · [多模型联结](docs/panel.md)
+[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md) · [批内同伴检查](docs/batches.md) · [多模型联结](docs/panel.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
 
 一列数据切片后，行数正确，内容也可能出错。例如，读取器若忘了给有效性位图加上列的物理偏移，就会把 null 当成有效数据。这个项目提供一个从原始缓冲区读取值的 Lean 参考实现，配套给出切片等价性证明和 PyArrow 对照工具。
 
