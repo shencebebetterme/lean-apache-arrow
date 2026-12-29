@@ -24,6 +24,7 @@ lake env leanchecker --verbose Arrow
 "$PYTHON" tests/test_tokens.py
 "$PYTHON" tests/test_batches.py
 "$PYTHON" tests/test_panel.py
+"$PYTHON" tests/test_nested.py
 
 if (( pyarrow )); then
     "$PYTHON" tests/pyarrow_diff.py
@@ -32,6 +33,7 @@ if (( pyarrow )); then
     "$PYTHON" tests/tokens_diff.py
     "$PYTHON" tests/batches_diff.py
     "$PYTHON" tests/panel_diff.py
+    "$PYTHON" tests/nested_diff.py
     "$PYTHON" tests/keyed_replay.py
     "$PYTHON" scripts/dictionary_demo.py
 fi

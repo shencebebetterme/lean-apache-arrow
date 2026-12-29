@@ -6,6 +6,45 @@ Read Arrow buffers in Lean 4 and check whether a zero-copy slice preserves logic
 
 [Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-apache-arrow)
 
+## Eight correct children, four written to the wrong row
+
+[Two PyArrow writebacks](docs/nested.md) preserve the same eight structs,
+byte for byte. In the [failed run](examples/nested-local.json), the caller uses
+batch-local `list_parent_indices` to gather from the whole filtered table.
+The last batch starts with index zero again. **File row 3 gets
+all four children of row 16.** The repair gathers IDs from the same batch.
+
+| Recording | Filtered file rows | Children | Wrong owners | Changed payloads |
+| --- | --- | ---: | ---: | ---: |
+| [Batch-local gather](examples/nested-safe.json) | 3, 9, 10, 16 | 8 | 0 | 0 |
+| [Midnight filter](examples/nested-alt.json) | 12, 15 | 5 | 0 | 0 |
+| [Local indices on the full table](examples/nested-local.json) | 3, 9, 10, 16 | 8 | **4** | 0 |
+
+```sh
+lake build
+work=$(mktemp -d)
+python3 -S scripts/nested.py examples/nested-safe.json --write "$work/Safe.lean"
+python3 -S scripts/nested.py examples/nested-safe.json --verify "$work/Safe.lean"
+# Both commands below return 1. The first mismatch is at child position 4.
+python3 -S scripts/nested.py examples/nested-local.json --write "$work/Rejected.lean"
+python3 -S scripts/nested.py examples/nested-local.json --verify "$work/Rejected.lean"
+```
+
+Lean checks sliced `List<Struct<v: Int16>>` buffers, the nullable mask and
+every IPC child tag across seven row groups and six list chunks. The
+[theorem](Arrow/Nested.lean) recovers the ordered rows, proves exact source
+lookup for every child and excludes duplicate writes. Exit 0 means success,
+1 proves a failure on the supplied trace and 2 signals invalid input or
+replay failure. Verification only compiles regenerated source after comparing
+the supplied bytes.
+
+[Reproduce or check your own IPC files](docs/nested.md) with PyArrow 27.0.0.
+The demo rebuilds the same 21-row file as
+[Lean Parquet](https://github.com/shencebebetterme/lean-parquet) and adds
+the nested column in memory. File decoding, timestamp grouping, exported
+tags and the capture itself are trusted. The offline check uses only Lean
+and the Python standard library. Snapshots include masked and out-of-view bytes.
+
 ## Did every prediction stay with its ID?
 
 The [valid example](examples/keyed-shuffled.json) moves all four samples

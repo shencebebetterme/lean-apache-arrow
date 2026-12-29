@@ -6,6 +6,41 @@
 
 [复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-apache-arrow)
 
+## 八个子项的值都正确，四个却写错了行
+
+[两次 PyArrow 写回](docs/nested.md)的八个结构体连缓冲区字节都相同。
+[错误记录](examples/nested-local.json)把当前批次的 `list_parent_indices`
+直接用于过滤后的整张表。第二个有子项的批次从零重新编号，结果
+**文件第 16 行的四个子项全部写到了第 3 行**。修复方法是用产生索引的同一批次查找父行 ID。
+
+| 记录 | 过滤后的文件行号 | 子项数 | 归属错误 | 载荷变化 |
+| --- | --- | ---: | ---: | ---: |
+| [在批内查找 ID](examples/nested-safe.json) | 3、9、10、16 | 8 | 0 | 0 |
+| [改用午夜条件](examples/nested-alt.json) | 12、15 | 5 | 0 | 0 |
+| [用批内索引查整表](examples/nested-local.json) | 3、9、10、16 | 8 | **4** | 0 |
+
+```sh
+lake build
+work=$(mktemp -d)
+python3 -S scripts/nested.py examples/nested-safe.json --write "$work/Safe.lean"
+python3 -S scripts/nested.py examples/nested-safe.json --verify "$work/Safe.lean"
+# 下列两条命令都返回 1。首个错误位于从零编号的第 4 个位置。
+python3 -S scripts/nested.py examples/nested-local.json --write "$work/Rejected.lean"
+python3 -S scripts/nested.py examples/nested-local.json --verify "$work/Rejected.lean"
+```
+
+Lean 核验七个行组、六个列表块和四个布尔掩码块。切片后的
+`List<Struct<v: Int16>>` 同时区分空列表、缺失列表、缺失结构体及字段为空的有效结构体。
+[通用定理](Arrow/Nested.lean)证明过滤与展开后的有序结果，核对每个子项的文件行号、行组、
+组内行号和列表内位置，并排除重复写回。返回 0 表示通过，1 表示已证明该记录不满足要求，
+2 表示输入、证书匹配或内核复验失败。核验时先比较证书字节，只编译本地重新生成的源码。
+
+离线复验只需 Lean 和 Python 标准库。按[采集说明](docs/nested.md)可用 PyArrow 27.0.0
+复现或检查自己的 IPC 文件。演示在本地重建与
+[Lean Parquet](https://github.com/shencebebetterme/lean-parquet) 相同的 21 行文件，
+再在内存中添加嵌套列。证明信任文件解码、时间戳分组、导出的标签及采集过程。
+快照和证明含有被掩码隐藏的字节和视图外的数据，请妥善保管。
+
 ## 并行回写后，每条预测还属于原来的样本吗？
 
 [正确样本](examples/keyed-shuffled.json)的四行全部换位，ID 与预测仍然一一对应。

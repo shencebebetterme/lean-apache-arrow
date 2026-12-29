@@ -183,6 +183,22 @@ import Lean
 #print axioms Arrow.Panel.Replay.aggregate_partition
 #print axioms Arrow.Panel.Replay.Verified.partition
 
+#print axioms Arrow.Nested.Structs.read_eq
+#print axioms Arrow.Nested.Chunk.physical_eq
+#print axioms Arrow.Nested.Chunk.addressable
+#print axioms Arrow.Nested.Mask.addressable
+#print axioms Arrow.Nested.number_at
+#print axioms Arrow.Nested.number_file_stamps
+#print axioms Arrow.Nested.origin_iff
+#print axioms Arrow.Nested.Trace.check_replay
+#print axioms Arrow.Nested.sound
+#print axioms Arrow.Nested.complete
+#print axioms Arrow.Nested.refused
+#print axioms Arrow.Nested.Writeback.once
+#print axioms Arrow.Nested.Writeback.owner_selected
+#print axioms Arrow.Nested.Writeback.file_filter
+#print axioms Arrow.Nested.owner_error_iff
+
 open Lean in
 run_cmd do
   let env ← getEnv

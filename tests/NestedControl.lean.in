@@ -1,0 +1,25 @@
+
+namespace NestedControl
+open NestedReplay
+set_option maxRecDepth 64000
+set_option maxHeartbeats 16000000
+
+/-- Bit 1 of the first written struct bitmap changes from zero to one.
+    No IDs, list offsets, field validity bits or field data change. -/
+def changed := { sample with flat := sample.flat.modify 0 fun s =>
+  { s with present := some ⟨#[223]⟩ } }
+
+theorem sameFields : changed.owners = sample.owners ∧
+    changed.flat.map (·.fieldPresent) = sample.flat.map (·.fieldPresent) ∧
+    changed.flat.map (·.data) = sample.flat.map (·.data) := ⟨rfl, rfl, rfl⟩
+
+theorem exposed : changed.written[1]? = some (some (some 311)) ∧
+    sample.written[1]? = some none ∧ changed.report.payloadErrors = [1] :=
+  by decide +kernel
+
+theorem fails : ¬changed.check = true := by decide +kernel
+
+theorem wrongDelivery : ¬Arrow.Nested.Writeback changed :=
+  fun h => absurd h.flat (by decide +kernel)
+
+end NestedControl
