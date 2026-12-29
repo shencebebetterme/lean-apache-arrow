@@ -186,21 +186,32 @@ private def tokenProof (r : Tokens.Report) (prepare : String) : String :=
 
 /-- A keyed proof includes all four physical columns, integer ID validity,
     a one-to-one gather and a characterization of every lost ID/value pair. -/
-def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict)
+def renderKeyed (source candidate : Keyed.Table) (a : Keyed.Alignment)
     (tokens : Option Tokens.Report := none) : Bool × String :=
+  let v := a.verdict
   let rows := source.decode
-  let evaluator := if tokens.isSome then "Tokens.replayRows" else "Replay.assess"
+  let evaluator := if tokens.isSome then "Tokens.replayRows" else "Replay.assessTake"
   let (extra, prepare) := if inOrder rows.keys then ("", "") else
     (checkpoint "source" source rows ++ checkpoint "candidate" candidate candidate.decode,
       s!"  rw [{evaluator}, sourceOrder, candidateOrder]\n")
   let proof := match tokens with
     | some r => tokenProof r prepare
     | none => String.intercalate "\n" [
-        "theorem checked : source.check candidate = some verdict := by",
-        "  rw [← Replay.keyed_eq]",
-        "  unfold Replay.keyed source candidate sourceIds sourceValues candidateIds candidateValues",
+        s!"def takeIndices : List Nat := {a.positions}", "",
+        "theorem checkedTake : Replay.withTake source candidate = some (verdict, takeIndices) := by",
+        "  unfold Replay.withTake source candidate sourceIds sourceValues candidateIds candidateValues",
         "  simp only [Replay.cells_physical]",
-        prepare ++ "  decide +kernel"]
+        prepare ++ "  decide +kernel", "",
+        "theorem checked : source.check candidate = some verdict :=",
+        "  (Replay.withTake_iff.mp checkedTake).1", "",
+        "theorem uniqueTake (other : List Nat) :",
+        "    gather other candidate.logical.ids = source.logical.ids.map some ↔ other = takeIndices :=",
+        "  Replay.uniqueTake checkedTake other", "",
+        "theorem takeRows : takeIndices.Perm (List.range candidate.logical.values.length) ∧",
+        "    takeIndices.zipIdx.countP (fun p => p.1 != p.2) = verdict.movedCount ∧",
+        "    ∀ i, i ∈ verdict.changed ↔ (source.logical.values.map some)[i]? ≠",
+        "      (gather takeIndices candidate.logical.values)[i]? :=",
+        "  (Table.certified checked).take (Replay.withTake_iff.mp checkedTake).2"]
   let decision := if v.changed.isEmpty then
       "theorem decision : source.logical.entries.Perm candidate.logical.entries :=\n" ++
       "  result.decision.mp (by rfl)"
@@ -238,7 +249,8 @@ def renderKeyed (source candidate : Keyed.Table) (v : Keyed.Verdict)
     "    i ∈ verdict.changed ↔ ∃ p, source.logical.entries[i]? = some p ∧",
     "      p ∉ candidate.logical.entries :=",
     "  result.positions i", "",
-    decision, "", "#print axioms alignment", "#print axioms positions", "#print axioms decision",
+    decision, "", if tokens.isSome then "" else "#print axioms uniqueTake\n#print axioms takeRows",
+    "#print axioms alignment", "#print axioms positions", "#print axioms decision",
     "end ArrowKeyedCase"])
 
 
@@ -274,7 +286,7 @@ private def firstPrediction (a : Keyed.Alignment) : String :=
 def renderBatches (source candidate : Keyed.Table) (left right : Chunked)
     (a : Keyed.Alignment) (r : List Batches.Witness) : Bool × String :=
   let v := a.verdict
-  let (_, ordinary) := renderKeyed source candidate v
+  let (_, ordinary) := renderKeyed source candidate a
   let passed := v.changed.isEmpty && r.isEmpty
   let expected : Keyed.Table := ⟨source.ids, left⟩
   let target : Keyed.Table := ⟨candidate.ids, right⟩

@@ -9,13 +9,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 if __package__:
+    from .keyed_binding import bind, digest
     from .replay import ROOT, invoke, replay
 else:
+    from keyed_binding import bind, digest
     from replay import ROOT, invoke, replay
 
 ROOTS = ["ArrowCase." + name for name in ("slice", "statistics", "checked", "positions", "decision")]
 KEYED_ROOTS = ["ArrowKeyedCase." + name for name in
                ("statistics", "checked", "result", "keys", "alignment", "positions", "decision")]
+
+TAKE_ROOTS = KEYED_ROOTS + ["ArrowKeyedCase." + name for name in
+                            ("checkedTake", "uniqueTake", "takeRows")]
 
 TOKEN_ROOTS = KEYED_ROOTS + [
     "ArrowKeyedCase." + name for name in (
@@ -106,7 +111,8 @@ def _token_report(result, proof):
     return fields
 
 
-def certify(data, *, by_id=False, tokens=False, batches=False):
+def generate(data, *, by_id=False, tokens=False, batches=False, files=None):
+    """Rebuild the typed certificate and full report exclusively from trusted code and input bytes."""
     if tokens and batches:
         raise ValueError("choose either token or batch comparison")
     by_id = by_id or tokens or batches
@@ -117,12 +123,15 @@ def certify(data, *, by_id=False, tokens=False, batches=False):
         flags.append("--tokens")
     if batches:
         flags.append("--batches")
-    roots = BATCH_ROOTS if batches else TOKEN_ROOTS if tokens else KEYED_ROOTS if by_id else ROOTS
+    ordinary = by_id and not (tokens or batches)
+    if files is not None and not ordinary:
+        raise ValueError("file binding requires ordinary keyed comparison")
+    roots = BATCH_ROOTS if batches else TOKEN_ROOTS if tokens else TAKE_ROOTS if by_id else ROOTS
     process = subprocess.run([exe, *flags, "--emit-lean"], input=data, capture_output=True, check=False)
     if process.returncode not in (0, 1) or not process.stdout.startswith(b"import Arrow\n"):
         raise ValueError(process.stderr.decode(errors="replace").strip() or "no certificate")
     proof = process.stdout
-    details = ["--trace"] if tokens or batches else []
+    details = ["--trace"] if tokens or batches else ["--take-indices"] if ordinary else []
     other = subprocess.run(
         [exe, *flags, *details, "--diff-limit", str(2**63 - 1)], input=data, capture_output=True, check=False
     )
@@ -141,6 +150,23 @@ def certify(data, *, by_id=False, tokens=False, batches=False):
     extra = {"tokens": _token_report(result, proof)} if tokens else {}
     if batches:
         extra = _batch_report(result, proof)
+    order = result.get("take_indices")
+    if ordinary:
+        proof = bind(data, proof, result, order, files)
+        extra["take_sha256"] = digest(order)
+        if files is not None:
+            extra["files"] = files
+    return proof, {
+        "matches": result["ok"], "diff": result["diff"],
+        "snapshot_sha256": hashlib.sha256(data).hexdigest(),
+        "proof_sha256": hashlib.sha256(proof).hexdigest(),
+        "roots": roots, **({"moved_count": result["moved_count"]} if by_id else {}), **extra,
+    }, order
+
+
+def certify(data, *, by_id=False, tokens=False, batches=False, files=None):
+    proof, report, _ = generate(data, by_id=by_id, tokens=tokens, batches=batches, files=files)
+    by_id = by_id or tokens or batches
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "Proof.lean").write_bytes(proof)
@@ -150,14 +176,8 @@ def certify(data, *, by_id=False, tokens=False, batches=False):
         if b"sorryAx" in out:
             raise ValueError("unresolved proof obligation")
         invoke("leanchecker", "Proof", work=work, lean_threads=1 if by_id else None)
-        count = replay("Proof", roots, work)
-    return proof, {
-        "matches": result["ok"], "diff": result["diff"],
-        "snapshot_sha256": hashlib.sha256(data).hexdigest(),
-        "proof_sha256": hashlib.sha256(proof).hexdigest(),
-        "roots": roots, "declarations": count,
-        **({"moved_count": result["moved_count"]} if by_id else {}), **extra,
-    }
+        report["declarations"] = replay("Proof", report["roots"], work)
+    return proof, report
 
 
 def save_certificate(output, proof, report, *, snapshot=None):

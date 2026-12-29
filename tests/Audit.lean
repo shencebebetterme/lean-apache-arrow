@@ -63,6 +63,8 @@ import Lean
 #print axioms Arrow.Keyed.Aligned.unique_gather
 #print axioms Arrow.Keyed.Certified.take
 #print axioms Arrow.Replay.keyed_eq
+#print axioms Arrow.Replay.withTake_iff
+#print axioms Arrow.Replay.uniqueTake
 
 #print axioms Arrow.Tokens.read_correct
 #print axioms Arrow.Tokens.slice

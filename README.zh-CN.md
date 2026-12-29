@@ -18,6 +18,16 @@ lake build
 # 预期退出码 1。差异行为 [0, 1, 2]，首个差异是原表第 0 行、候选第 3 行，ID 为 1003。
 ```
 
+普通按 ID 比对的证书仅需固定版本的 Lean 工具链和 Python 3.10 以上标准库。下列命令核对精确 JSON 字节、每个类型化缓冲区、全部差异行和唯一重排向量 `[3, 2, 0, 1]`。
+
+```sh
+work=$(mktemp -d)
+python3 scripts/verify_keyed.py --emit examples/keyed-shuffled.json "$work/Proof.lean"
+python3 scripts/verify_keyed.py examples/keyed-shuffled.json "$work/Proof.lean"
+```
+
+证明文件需用新路径。退出 0 表示相同，1 表示差异已证明，2 表示输入或核验失败。只给 JSON 追加一个换行也会触发 `certificate mismatch`。[验证器](scripts/verify_keyed.py)比较证书字节后，只把重新生成的源码交给内核，不执行外来 Lean 文件。证明包含掩码遮住及视图外的字节，请妥善保管。
+
 [分区文件接口](docs/keyed.md)先拒绝空 ID、重复、缺失及多余的 ID，再与 PyArrow.take 逐行核对。
 加上 `--certify DIR` 即可生成可独立回放的 Lean 证明，覆盖所有分区以及完整的差异行清单。
 Python 命令的 `--save-take order.arrow` 可以[导出唯一的重排行号](docs/keyed.md#restore-the-candidates-source-order)，让 PyArrow 按原表 ID 顺序恢复整个候选表。重排会保留已写错的预测值。
@@ -152,7 +162,9 @@ python3 -m venv .venv
 .venv/bin/python scripts/keyed_scale.py --rows 1000000 --partitions 8
 ```
 
-第一条脚本生成两份 Lean 证明并经 Nanoda 独立回放。证明从 Arrow 字节开始，模型推理和文件解析由实测覆盖。第二条脚本使用独立的百万行合成数据，8 个 Parquet 分区中 999,992 行发生位移。Lean 可执行程序、PyArrow 和 DuckDB 逐条核对并找回全部 100 处注入变化，未生成百万行的具体证明。
+[第一条脚本的实测记录](examples/wine-writeback.json)包含两份经 Nanoda 独立回放的证明摘要。脚本按原始顺序重读 Parquet 文件，并核对 IPC 文件里的每个重排行号。证明从 Arrow 字节开始，信任工具链、JSON 适配器、文件解码、哈希比较、模型执行和稳定 ID 的来源。查询剪枝可另用 [Lean Parquet](https://github.com/shencebebetterme/lean-parquet) 核对。
+
+第二条脚本使用独立的百万行合成数据，8 个 Parquet 分区中 999,992 行发生位移。Lean 可执行程序、PyArrow 和 DuckDB 逐条核对并找回全部 100 处注入变化，未生成百万行的具体证明。
 
 检查自己的文件时，可重复传入 `--candidate`。以下命令只显示前五个差异位置。完整证明中的行号列表不截断。
 
@@ -160,8 +172,13 @@ python3 -m venv .venv
 .venv/bin/python scripts/keyed.py wine-run/expected.parquet --id sample_id --column label \
   --candidate wine-run/stale-2.parquet --candidate wine-run/stale-0.parquet \
   --candidate wine-run/stale-1.parquet --candidate-column prediction --diff-limit 5
-python3 scripts/certify.py --by-id wine-run/proof-stale/snapshot.json --output wine-run/replay
+.venv/bin/python scripts/verify_keyed.py wine-run/proof-stale/snapshot.json wine-run/proof-stale/Proof.lean \
+  --expected wine-run/expected.parquet --id sample_id --column label --batch-size 19 \
+  --candidate wine-run/stale-2.parquet --candidate wine-run/stale-0.parquet \
+  --candidate wine-run/stale-1.parquet --candidate-column prediction --take wine-run/proof-stale/order.arrow
 ```
+
+第二条命令核对原文件内容摘要、分区顺序、所选列、批大小、PyArrow 版本、精确快照、重排索引及证明。完整 IPC 输入拒绝结束标记后的多余字节。`--take` 核对整列 int64 行号。单独的 JSON 核验只绑定快照。当前验证器适用于普通按 ID 比对，token 和批次模式仍使用各自的接口。
 
 这两条命令均应返回 1，表示有差异。返回 0 表示逐个 ID 对应的值完全一致，返回 2 表示 ID 无法一一对应、输入无效或证书检查失败。快照和证明文件包含原始数据及被掩码隐藏的内容，请放在私有目录。
 

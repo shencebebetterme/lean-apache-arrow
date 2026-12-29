@@ -27,10 +27,12 @@ from sklearn.datasets import load_wine
 
 if __package__:
     from .audit import check_candidate
-    from .keyed import check_files
+    from .keyed import _save_take, check_files
+    from .verify_keyed import verify
 else:
     from audit import check_candidate
-    from keyed import check_files
+    from keyed import _save_take, check_files
+    from verify_keyed import verify
 
 DATA_SHA256 = "3a28849ef2366c4b9d4e382b3fa5624a66f693c04d7fdcf43c529bbb0bb338d7"
 CREDIT = {
@@ -175,8 +177,18 @@ def evaluate(directory: Path, certify: bool):
                 cert = report["certificate"]
                 if cert["diff"]["rows"] != changed or cert["matches"] != (name == "aligned"):
                     raise AssertionError("independent proof does not match the SQL join")
+                take = proof / "order.arrow"
+                _save_take(take, lean["take_indices"])
+                _, verified = verify(
+                    (proof / "snapshot.json").read_bytes(), (proof / "Proof.lean").read_bytes(),
+                    expected=source, candidates=files, batch_size=19, take=take, **args,
+                )
+                if verified != {k: v for k, v in cert.items() if k != "declarations"}:
+                    raise AssertionError("file replay disagrees with Nanoda evidence")
                 results[name].update(proof=proof.name, roots=len(cert["roots"]),
-                                     declarations=cert["declarations"])
+                                     declarations=cert["declarations"], take_sha256=cert["take_sha256"],
+                                     file_replay=True, files=cert["files"], snapshot_sha256=cert["snapshot_sha256"],
+                                     proof_sha256=cert["proof_sha256"])
 
     valid = paths["aligned"]
     null_case = directory / "null-id.parquet"

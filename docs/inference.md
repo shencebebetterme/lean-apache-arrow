@@ -40,8 +40,12 @@ The output directory contains the locally trained `classifier.onnx`, the
 source predictions in `expected.parquet`, two sets of three partitions,
 a null-ID example and a JSON report. With `--certify`, both
 `proof-aligned/` and `proof-stale/` contain complete snapshots, Lean
-proofs and replay records. Keep these files private when using real
-predictions. The directory must be new.
+proofs, replay records and the exported `order.arrow` take. Each proof is
+checked against the files and take after independent Nanoda verification.
+Keep these files private when using real predictions. The directory must be new.
+[The recorded run](../examples/wine-writeback.json) includes model, snapshot,
+proof and partition digests. They refer to the pinned local run and can
+change with toolchain, library or platform differences.
 
 ## Inspect one failure
 
@@ -50,11 +54,15 @@ predictions. The directory must be new.
   --candidate wine-run/stale-2.parquet --candidate wine-run/stale-0.parquet \
   --candidate wine-run/stale-1.parquet --candidate-column prediction --trace --diff-limit 5
 # Expected exit 1. The first five changed source rows are [0, 1, 3, 4, 6].
-python3 scripts/certify.py --by-id wine-run/proof-stale/snapshot.json --output wine-run/replay
-# Expected exit 1. Independent replay recovers all 90 changed rows.
+.venv/bin/python scripts/verify_keyed.py wine-run/proof-stale/snapshot.json wine-run/proof-stale/Proof.lean \
+  --expected wine-run/expected.parquet --id sample_id --column label --batch-size 19 \
+  --candidate wine-run/stale-2.parquet --candidate wine-run/stale-0.parquet \
+  --candidate wine-run/stale-1.parquet --candidate-column prediction --take wine-run/proof-stale/order.arrow
+# Expected exit 1. File and certificate replay recovers all 90 changed rows.
 ```
 
-Supply the aligned partitions in the same order for a successful check.
+Replace `stale` with `aligned` throughout for a matching check. Use the
+same file contents, partition order, batch size and column names in both runs.
 A repeated or missing partition, or a null key, returns exit 2. For your
 own tables see [the API, input schema and certificate contract](keyed.md).
 
@@ -82,7 +90,8 @@ own tables see [the API, input schema and certificate contract](keyed.md).
   proves the IDs form a bijection and gives a global theorem for every
   position. In the valid case the ID/value pairs form a permutation. For
   the stale output Lean proves the negation and the exact changed set.
-  Nanoda independently checks the exported theorem dependencies.
+  The concrete `takeIndices` literal is the unique permutation that recovers
+  every source ID. Nanoda independently checks the exported theorem dependencies.
   The proof starts at Arrow buffers. File decoding, model execution, the
   provenance of sample IDs and classifier accuracy are outside the theorem.
 

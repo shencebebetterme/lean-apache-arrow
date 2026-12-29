@@ -17,7 +17,8 @@ import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.keyed import check_files, check_keyed
+from scripts.keyed import _save_take, check_files, check_keyed
+from scripts.verify_keyed import verify
 
 
 def fragments(xs, ty, rng):
@@ -101,6 +102,20 @@ class KeyedArrow(unittest.TestCase):
             self.assertEqual(report["error"]["code"], code)
             self.assertNotIn("diff", report)
 
+    def test_trailing_ipc(self):
+        # A second stream contains duplicate IDs and must never disappear.
+        table = pa.table({"id": [3, 4], "label": [7, 9]})
+        output = pa.BufferOutputStream()
+        with pa.ipc.new_stream(output, table.schema) as writer:
+            writer.write_table(table)
+        raw = output.getvalue().to_pybytes()
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "joined.arrow"
+            for tail in (raw, b"\n"):
+                path.write_bytes(raw + tail)
+                with self.assertRaisesRegex(ValueError, "trailing bytes"):
+                    check_files(path, [path], id_column="id", column="label")
+
     def test_file_writeback(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -157,6 +172,33 @@ class KeyedArrow(unittest.TestCase):
             self.assertEqual(hashlib.sha256(saved.read_bytes()).hexdigest(), cert["snapshot_sha256"])
             self.assertEqual(json.loads((proof / "report.json").read_text()), cert)
             self.assertEqual(saved.stat().st_mode & 0o077, 0)
+            raw, code = saved.read_bytes(), (proof / "Proof.lean").read_bytes()
+            args = {"expected": source, "candidates": [p1, p2], "id_column": "id", "column": "y",
+                    "candidate_id": "key", "candidate_column": "label", "take": bad}
+            _, checked = verify(raw, code, **args)
+            self.assertEqual(checked, {k: v for k, v in cert.items() if k != "declarations"})
+            self.assertEqual(checked["files"]["candidate"]["sha256"],
+                             [hashlib.sha256(p.read_bytes()).hexdigest() for p in (p1, p2)])
+            with self.assertRaisesRegex(ValueError, "certificate mismatch"):
+                verify(raw, code)
+            with self.assertRaisesRegex(ValueError, "source mismatch"):
+                verify(raw, code, **(args | {"candidates": [p2, p1]}))
+            wrong = root / "wrong.arrow"
+            _save_take(wrong, [1, 2, 3, 4, 0])
+            with self.assertRaisesRegex(ValueError, "take mismatch"):
+                verify(raw, code, **(args | {"take": wrong}))
+            # Keep the exact selected cells while changing the file bytes.
+            second = root / "second.parquet"
+            pq.write_table(pq.read_table(p2).replace_schema_metadata({b"x": b"y"}), second, row_group_size=1)
+            with self.assertRaisesRegex(ValueError, "certificate mismatch"):
+                verify(raw, code, **(args | {"candidates": [p1, second]}))
+            # A newly emitted proof of a different snapshot still fails this file check.
+            forged = json.loads(raw)
+            forged["expected"]["values"] = forged["candidate"]["values"]
+            altered = json.dumps(forged).encode()
+            detached, _ = verify(altered, None)
+            with self.assertRaisesRegex(ValueError, "source mismatch"):
+                verify(altered, detached, **args)
             self.assertIsNone(call(*base, "--save", saved, cwd=root, expected=2))
             for bad in (["--batch-size", "0"], ["--column", "id"], ["--candidate-id", "oops"]):
                 self.assertIsNone(call(*base, *bad, cwd=root, expected=2))

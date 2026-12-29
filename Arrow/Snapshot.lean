@@ -499,7 +499,7 @@ private def tokenFields (x y : Chunked) (report : Tokens.Report)
 def certificateKeyed (src : String) (tokens : Bool := false) : Except String (Bool × String) := do
   let (x, y, aligned) ← (readAligned src).mapError Json.compress
   let report ← (readTokenReport x y aligned tokens).mapError Json.compress
-  return Certificate.renderKeyed x y aligned.verdict report
+  return Certificate.renderKeyed x y aligned report
 
 /-- Unlike a value mismatch (status 1), invalid IDs yield no comparison
     and return status 2. A summary never emits IDs or prediction payloads. -/

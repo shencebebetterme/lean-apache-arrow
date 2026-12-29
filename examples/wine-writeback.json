@@ -1,0 +1,111 @@
+{
+  "source": {
+    "dataset": "Aeberhard, S. & Forina, M. (1992). Wine. UCI Machine Learning Repository.",
+    "doi": "https://doi.org/10.24432/C5PC7J",
+    "license": "https://creativecommons.org/licenses/by/4.0/",
+    "processing": "scikit-learn copy, fixed train/test split, standardized features and nearest centroids",
+    "sha256": "3a28849ef2366c4b9d4e382b3fa5624a66f693c04d7fdcf43c529bbb0bb338d7"
+  },
+  "scikit_learn": "1.8.0",
+  "onnxruntime": "1.24.4",
+  "model_sha256": "6e545125eb5187e1b374923b8caca179e5f63aef98f868320f03c53a9a3d0469",
+  "pyarrow": "27.0.0",
+  "duckdb": "2.0.1",
+  "training_rows": 48,
+  "inference_rows": 130,
+  "aligned": {
+    "candidate_files": [
+      "aligned-2.parquet",
+      "aligned-0.parquet",
+      "aligned-1.parquet"
+    ],
+    "moved_count": 128,
+    "label_histogram": [
+      38,
+      55,
+      37
+    ],
+    "positional_mismatches": 90,
+    "by_id_mismatches": 0,
+    "first_changed_rows": [],
+    "proof": "proof-aligned",
+    "roots": 10,
+    "declarations": 3550,
+    "take_sha256": "2c37c044e82d5f0c040e62d760f87b330cf1d5d7f89cf5baabb1bedbdcb21223",
+    "file_replay": true,
+    "files": {
+      "version": 1,
+      "pyarrow": "27.0.0",
+      "batch_size": 19,
+      "expected": {
+        "id": "sample_id",
+        "column": "label",
+        "sha256": "32974d2623a29b78cd7909e7cc328c3933418ee5ef304484925c624e86b0f17e"
+      },
+      "candidate": {
+        "id": "sample_id",
+        "column": "prediction",
+        "sha256": [
+          "47f5c3ea047cd99a0e40480e0d80dcf55f264f2b0ddb954b106e09156c470ebb",
+          "ff3869e41aa44667a45523fff0e17ec95f76bd5a98a9b833224623da329d6938",
+          "ce83740c7f14d1558271938022cfc4cb23c2cf812f8dff2461e0ace4957236f8"
+        ]
+      }
+    },
+    "snapshot_sha256": "9e77ea7a0d086a786b56dd2e21b3d503c3ac68ff0cbe915bfafb0c6a94998550",
+    "proof_sha256": "02bbb5eda99969163e3a16957ee5bd6f6fcc43f3d98ccae67a85e284faa2195e"
+  },
+  "stale": {
+    "candidate_files": [
+      "stale-2.parquet",
+      "stale-0.parquet",
+      "stale-1.parquet"
+    ],
+    "moved_count": 128,
+    "label_histogram": [
+      38,
+      55,
+      37
+    ],
+    "positional_mismatches": 0,
+    "by_id_mismatches": 90,
+    "first_changed_rows": [
+      0,
+      1,
+      3,
+      4,
+      6
+    ],
+    "proof": "proof-stale",
+    "roots": 10,
+    "declarations": 3550,
+    "take_sha256": "2c37c044e82d5f0c040e62d760f87b330cf1d5d7f89cf5baabb1bedbdcb21223",
+    "file_replay": true,
+    "files": {
+      "version": 1,
+      "pyarrow": "27.0.0",
+      "batch_size": 19,
+      "expected": {
+        "id": "sample_id",
+        "column": "label",
+        "sha256": "32974d2623a29b78cd7909e7cc328c3933418ee5ef304484925c624e86b0f17e"
+      },
+      "candidate": {
+        "id": "sample_id",
+        "column": "prediction",
+        "sha256": [
+          "2414fa6d6f7e39e9254ccc5aab277fa69f715bcca74aab54b265344b8f029202",
+          "ff2e4cee921823f5d1ad489c5c65c119f5e75394a2f2b4e0e0a48bfd3527e688",
+          "17905d9d45b6fae103beb31584f6e84ffbb2aafa5a02135d66300edfeaa53714"
+        ]
+      }
+    },
+    "snapshot_sha256": "62c2a8f30f14cb46fea298fdee744825a00435e98b978098e3970617f676a644",
+    "proof_sha256": "8bc07182e89837d88c01214f69fbbcf8a32e52f804df155f59ab65179a9057ae"
+  },
+  "invalid_id_rows": {
+    "duplicate_id": 172,
+    "missing_id": 1,
+    "null_id": 0
+  }
+}

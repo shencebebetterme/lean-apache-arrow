@@ -13,6 +13,9 @@ from tempfile import TemporaryDirectory
 from test_certificates import elaborate
 from test_cli import ROOT, batch, fixture, invoke
 
+sys.path.insert(0, str(ROOT))
+from scripts.certify import generate
+
 
 def vector(xs, width=1, *, signed=True, skip=0):
     padded = [0] * skip + list(xs)
@@ -150,6 +153,9 @@ class Keyed(unittest.TestCase):
             data = {"ids": {"column": vector(range(col["length"]))}, "values": {"column": col}}
             raw = json.dumps({"expected": data, "candidate": data})
             proof = invoke("--by-id", "--emit-lean", text=raw)
+            bound, _, order = generate(raw.encode(), by_id=True)
+            self.assertTrue(bound.startswith(proof.encode()))
+            self.assertEqual(order, list(range(col["length"])))
             sources.append(proof.removeprefix("import Arrow\n").replace("ArrowKeyedCase", f"Payload{i}"))
         elaborate("\n".join(sources))
 
@@ -186,6 +192,46 @@ class Keyed(unittest.TestCase):
                     elaborate(order.replace(entry, "((1003, .integer (0)), 3)"), success=False)
                     for forged in ("⟨4, [0, 2]⟩", "⟨3, [0, 1, 2]⟩"):
                         elaborate(prefix.replace("⟨4, [0, 1, 2]⟩", forged), success=False)
+                    # A different permutation also moves all four IDs.
+                    self.assertIn("def takeIndices : List Nat := [3, 2, 0, 1]", prefix)
+                    elaborate(prefix.replace("[3, 2, 0, 1]", "[1, 0, 3, 2]"), success=False)
+
+    def test_bound_proof_cli(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, proof, marker = [root / name for name in ("input.json", "Test.lean", "ran")]
+
+            def run_cli(*args, code):
+                result = subprocess.run(
+                    [sys.executable, ROOT / "scripts/verify_keyed.py", *args, src, proof],
+                    cwd=root, capture_output=True, check=False, timeout=180,
+                )
+                self.assertEqual(result.returncode, code, result.stderr[:500])
+                if code == 2:
+                    self.assertIn(b"certificate mismatch", result.stderr)
+                else:
+                    report = json.loads(result.stdout)
+                    self.assertTrue(report["verified"])
+                    self.assertEqual(report["matches"], code == 0)
+                    self.assertIn("ArrowKeyedCase.uniqueTake", report["roots"])
+                    self.assertEqual(report["snapshot_sha256"], hashlib.sha256(src.read_bytes()).hexdigest())
+
+            data = fixture("keyed-shuffled").read_bytes()
+            src.write_bytes(data)
+            run_cli("--emit", code=0)
+            self.assertEqual(proof.stat().st_mode & 0o077, 0)
+            run_cli(code=0)
+            for other in (data + b"\n", data.replace(b"00010701", b"0001ff01"), fixture("keyed-stale").read_bytes()):
+                src.write_bytes(other)
+                run_cli(code=2)
+            src.write_bytes(data)
+            proof.write_bytes(proof.read_bytes() + f'\n#eval IO.FS.writeFile "{marker}" "oops"\n'.encode())
+            run_cli(code=2)
+            self.assertFalse(marker.exists())
+            proof = root / "Stale.lean"
+            src.write_bytes(fixture("keyed-stale").read_bytes())
+            run_cli("--emit", code=1)
+            run_cli(code=1)
 
 
 if __name__ == "__main__":

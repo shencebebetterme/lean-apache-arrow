@@ -386,6 +386,7 @@ def select(
 ) -> pa.Array | pa.ChunkedArray:
     """Read one record batch, or keep every selected batch as a separate chunk."""
     magic = source.read_at(6, 0)
+    stream = False
     if magic.startswith(b"PAR1"):
         import pyarrow.parquet as pq
 
@@ -407,12 +408,18 @@ def select(
         batches = table.to_batches(max_chunksize=batch_size)
         schema = table.schema
     else:
+        stream = True
         batches = pa.ipc.open_stream(source)
         schema = batches.schema
     if index is None:
         ty = schema.field(name).type
         layout(ty)
-        return pa.chunked_array([batch.column(name) for batch in batches], type=ty)
+        result = pa.chunked_array([batch.column(name) for batch in batches], type=ty)
+        if stream and source.tell() != source.size():
+            raise ValueError("trailing bytes after IPC stream, supply each partition separately")
+        if magic.startswith(b"PAR1") and len(result) != reader.metadata.num_rows:
+            raise ValueError("incomplete Parquet column")
+        return result
     for i, batch in enumerate(batches):
         if i == index:
             return batch.column(name)

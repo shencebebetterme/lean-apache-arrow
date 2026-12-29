@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -16,10 +17,12 @@ import pyarrow.compute as pc
 if __package__:
     from . import audit, token_reference
     from .certify import certify, save_certificate
+    from .keyed_binding import digest
 else:
     import audit
     import token_reference
     from certify import certify, save_certificate
+    from keyed_binding import digest
 
 Vector = pa.Array | pa.ChunkedArray
 
@@ -128,6 +131,21 @@ def _check_first(ref, err, reveal):
             raise ValueError(f"PyArrow and Lean disagree on the {side} prediction")
 
 
+def snapshot_keyed(expected_ids, expected_values, candidate_ids, candidate_values, *, tokens=False):
+    if not all(pa.types.is_integer(c.type) for c in (expected_ids, candidate_ids)):
+        raise ValueError("IDs must be integer columns")
+    if tokens:
+        token_reference.validate_layout(expected_values.type)
+        token_reference.validate_layout(candidate_values.type)
+    left, right = map(audit.value_type, (expected_values.type, candidate_values.type))
+    if left != right and not (pa.types.is_integer(left) and pa.types.is_integer(right)):
+        raise ValueError(f"incompatible prediction types {left} and {right}")
+    return {
+        "expected": {"ids": _source(expected_ids), "values": _source(expected_values)},
+        "candidate": {"ids": _source(candidate_ids), "values": _source(candidate_values)},
+    }
+
+
 def check_keyed(
     expected_ids: Vector,
     expected_values: Vector,
@@ -141,6 +159,7 @@ def check_keyed(
     tokens: bool = False,
     save: Path | None = None,
     certificate_dir: Path | None = None,
+    _files: dict | None = None,
 ) -> dict:
     """Compare two ID/value tables, with an optional complete Lean/Nanoda proof.
 
@@ -153,18 +172,7 @@ def check_keyed(
     if diff_limit is None:
         raise ValueError("supply a nonnegative diff_limit")
     audit.validate_limit(diff_limit)
-    if not all(pa.types.is_integer(c.type) for c in (expected_ids, candidate_ids)):
-        raise ValueError("IDs must be integer columns")
-    if tokens:
-        token_reference.validate_layout(expected_values.type)
-        token_reference.validate_layout(candidate_values.type)
-    left, right = map(audit.value_type, (expected_values.type, candidate_values.type))
-    if left != right and not (pa.types.is_integer(left) and pa.types.is_integer(right)):
-        raise ValueError(f"incompatible prediction types {left} and {right}")
-    data = {
-        "expected": {"ids": _source(expected_ids), "values": _source(expected_values)},
-        "candidate": {"ids": _source(candidate_ids), "values": _source(candidate_values)},
-    }
+    data = snapshot_keyed(expected_ids, expected_values, candidate_ids, candidate_values, tokens=tokens)
     audit.save_snapshot(data, save)
     # Match the saved snapshot byte-for-byte, even when the proof is requested separately.
     raw = (json.dumps(data, indent=2) + "\n").encode()
@@ -173,7 +181,8 @@ def check_keyed(
         command.append("--summary")
     if trace:
         command.append("--trace")
-    if take_indices:
+    verify_take = take_indices or (certificate_dir is not None and not tokens)
+    if verify_take:
         command.append("--take-indices")
     if tokens:
         command.append("--tokens")
@@ -182,8 +191,10 @@ def check_keyed(
         raise RuntimeError(f"arrow-slice failed ({process.returncode}): {process.stderr.decode(errors='replace')}")
     lean = json.loads(process.stdout)
     ref = _reference(expected_ids, expected_values, candidate_ids, candidate_values,
-                     take_indices=take_indices, tokens=tokens)
+                     take_indices=verify_take, tokens=tokens)
     _check_result(ref, lean, process.returncode, len(expected_ids), diff_limit, trace and not summary and not tokens)
+    if not take_indices:
+        lean.pop("take_indices", None)
     if "tokens" in ref:
         token_reference.verify(ref["tokens"], lean.get("tokens"), expected_values, candidate_values,
                                diff_limit, summary, trace)
@@ -192,10 +203,12 @@ def check_keyed(
         "candidate_rows": len(candidate_ids), "lean": lean,
     }
     if certificate_dir is not None and "invalid" not in ref:
-        proof, record = certify(raw, by_id=True, tokens=tokens)
+        proof, record = certify(raw, by_id=True, tokens=tokens, files=_files)
         if (record["diff"] != {**lean["diff"], "rows": ref["rows"]}
                 or record["moved_count"] != ref["moved_count"] or record["matches"] != lean["ok"]):
             raise ValueError("certificate and PyArrow disagree")
+        if not tokens and record["take_sha256"] != digest(ref["take_indices"]):
+            raise ValueError("certificate and PyArrow disagree on take indices")
         if tokens and record["tokens"] != ref["tokens"]:
             raise ValueError("token certificate and PyArrow disagree")
         save_certificate(Path(certificate_dir), proof, record, snapshot=raw)
@@ -205,10 +218,17 @@ def check_keyed(
     return report
 
 
-def _read(path: Path, key: str, value: str, size: int) -> tuple[pa.ChunkedArray, pa.ChunkedArray]:
+def _read(path: Path, key: str, value: str, size: int, hashes: list[str] | None):
     if key == value:
         raise ValueError("ID and prediction must name different columns")
-    with pa.memory_map(str(path), "r") as source:
+    if hashes is None:
+        stream = pa.memory_map(str(path), "r")
+    else:
+        # Both column reads and the digest use this one immutable copy.
+        raw = Path(path).read_bytes()
+        hashes.append(hashlib.sha256(raw).hexdigest())
+        stream = pa.BufferReader(raw)
+    with stream as source:
         ids = audit.select(source, key, None, size)
         source.seek(0)
         values = audit.select(source, value, None, size)
@@ -220,6 +240,27 @@ def _concat(columns: tuple[pa.ChunkedArray, ...]) -> pa.ChunkedArray:
     if any(c.type != ty for c in columns):
         raise ValueError("candidate partition types must agree within each column")
     return pa.chunked_array([chunk for c in columns for chunk in c.chunks], type=ty)
+
+
+def read_files(expected, candidates, *, id_column, column, candidate_id=None,
+               candidate_column=None, batch_size=128, bind=True):
+    """Keep expected and candidate selectors, file contents and partition order together."""
+    if not candidates:
+        raise ValueError("supply at least one candidate partition")
+    if type(batch_size) is not int or not 0 < batch_size < 1 << 63:
+        raise ValueError("batch_size must be a positive signed 64-bit integer")
+    key = candidate_id if candidate_id is not None else id_column
+    value = candidate_column if candidate_column is not None else column
+    hashes = [] if bind else None
+    source = _read(expected, id_column, column, batch_size, hashes)
+    parts = [_read(path, key, value, batch_size, hashes) for path in candidates]
+    actual = [_concat(col) for col in zip(*parts, strict=True)]
+    files = None if hashes is None else {
+        "version": 1, "pyarrow": pa.__version__, "batch_size": batch_size,
+        "expected": {"id": id_column, "column": column, "sha256": hashes[0]},
+        "candidate": {"id": key, "column": value, "sha256": hashes[1:]},
+    }
+    return (*source, *actual), files
 
 
 def check_files(
@@ -240,19 +281,16 @@ def check_files(
     certificate_dir: Path | None = None,
 ) -> dict:
     """Read all rows. The candidate position refers to the concatenated partitions."""
-    if not candidates:
-        raise ValueError("supply at least one candidate partition")
     if batch_size is None:
         batch_size = 65536 if certificate_dir is None else (16 if tokens else 128)
-    if type(batch_size) is not int or not 0 < batch_size < 1 << 63:
-        raise ValueError("batch_size must be a positive signed 64-bit integer")
-    source = _read(expected, id_column, column, batch_size)
-    parts = [_read(path, candidate_id if candidate_id is not None else id_column,
-                   candidate_column if candidate_column is not None else column, batch_size)
-             for path in candidates]
-    actual = [_concat(col) for col in zip(*parts, strict=True)]
-    return check_keyed(*source, *actual, summary=summary, trace=trace, diff_limit=diff_limit,
-                       take_indices=take_indices, tokens=tokens, save=save, certificate_dir=certificate_dir)
+    vectors, files = read_files(
+        expected, candidates, id_column=id_column, column=column, candidate_id=candidate_id,
+        candidate_column=candidate_column, batch_size=batch_size,
+        bind=certificate_dir is not None and not tokens,
+    )
+    return check_keyed(*vectors, summary=summary, trace=trace, diff_limit=diff_limit,
+                       take_indices=take_indices, tokens=tokens, save=save,
+                       certificate_dir=certificate_dir, _files=files)
 
 
 def _save_take(path: Path, indices: list[int]) -> None:

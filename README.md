@@ -23,6 +23,22 @@ lake build
 # Expected exit 1. Changed rows [0, 1, 2]. Source row 0 and candidate row 3 share ID 1003.
 ```
 
+Verify the ordinary by-ID proof with the pinned Lean toolchain and Python 3.10+
+standard library. This checks the exact JSON bytes, every typed buffer, all
+changed rows and the unique candidate order `[3, 2, 0, 1]`.
+
+```sh
+work=$(mktemp -d)
+python3 scripts/verify_keyed.py --emit examples/keyed-shuffled.json "$work/Proof.lean"
+python3 scripts/verify_keyed.py examples/keyed-shuffled.json "$work/Proof.lean"
+```
+
+Use a new proof path. Exit 0 means the rows match, 1 proves a difference,
+and 2 reports an invalid input or replay failure. Appending a newline to the
+JSON gives `certificate mismatch`. [Verification](scripts/verify_keyed.py)
+checks the supplied bytes and sends only regenerated source to Lean.
+Keep proof files private because they contain hidden and masked bytes.
+
 The [partitioned file adapter](docs/keyed.md) checks every ID and value
 against PyArrow.take. Reject duplicate, null, extra or missing IDs before
 comparing predictions. Use `--certify DIR` for a replayable proof of the
@@ -170,8 +186,14 @@ python3 -m venv .venv
 .venv/bin/python scripts/keyed_scale.py --rows 1000000 --partitions 8
 ```
 
-The ONNX demo checks both writebacks in Lean and Nanoda. A separate
-million-row synthetic Parquet test moves 999,992 IDs. Lean's executable,
+The [ONNX run](examples/wine-writeback.json) checks both writebacks in Lean and
+Nanoda, reopens the original Parquet files in order and checks each saved IPC
+take vector. See [file verification](docs/inference.md#inspect-one-failure).
+The file digests bind the inputs. Decoding, model execution and the assignment
+of stable IDs are trusted. Use [Lean Parquet](https://github.com/shencebebetterme/lean-parquet)
+to audit which row groups contributed to a query result.
+
+A separate million-row synthetic Parquet test moves 999,992 IDs. Lean's executable,
 PyArrow and DuckDB agree on all 100 injected changes. The concrete proofs
 start at the Arrow buffers. The larger stress test runs without a certificate.
 

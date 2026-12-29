@@ -135,7 +135,8 @@ def sortKeys (r : Keyed.Rows) :=
   KernelSort.adaptive r.entries.zipIdx (fun a b => decide (Keyed.key a ≤ Keyed.key b))
     (by simp only [decide_eq_true_eq]; exact fun _ _ _ => Int.le_trans)
 
-def assess (x y : Keyed.Rows) : Option Keyed.Verdict :=
+/-- Keep the actual take indices in the same reduction as the verdict. -/
+def assessTake (x y : Keyed.Rows) : Option (Keyed.Verdict × List Nat) :=
   let xs := sortKeys x
   let ys := sortKeys y
   match Keyed.diagnose x y xs ys with
@@ -143,12 +144,52 @@ def assess (x y : Keyed.Rows) : Option Keyed.Verdict :=
   | none =>
     let pairs := KernelSort.adaptive (xs.zip ys) (fun p q => decide (p.1.2 ≤ q.1.2))
       (by simp only [decide_eq_true_eq]; exact fun _ _ _ => Nat.le_trans)
-    some (Keyed.Alignment.mk pairs).verdict
+    let a := Keyed.Alignment.mk pairs
+    some (a.verdict, a.positions)
 
-theorem assess_eq (x y : Keyed.Rows) : assess x y = Keyed.assess x y := by
-  simp only [assess, sortKeys, KernelSort.adaptive_eq, Keyed.assess, Keyed.align, Keyed.restore,
+theorem assessTake_eq (x y : Keyed.Rows) :
+    assessTake x y = (Keyed.align x y).toOption.map (fun a => (a.verdict, a.positions)) := by
+  simp only [assessTake, sortKeys, KernelSort.adaptive_eq, Keyed.align, Keyed.restore,
     Keyed.Rows.sorted]
   split <;> rename_i h <;> rw [h] <;> rfl
+
+def assess (x y : Keyed.Rows) : Option Keyed.Verdict :=
+  (assessTake x y).map Prod.fst
+
+theorem assess_eq (x y : Keyed.Rows) : assess x y = Keyed.assess x y := by
+  rw [assess, assessTake_eq, Keyed.assess, Option.map_map]
+  rfl
+
+def withTake (x y : Keyed.Table) : Option (Keyed.Verdict × List Nat) :=
+  assessTake ⟨cells x.ids, cells x.values⟩ ⟨cells y.ids, cells y.values⟩
+
+/-- A concrete replay checks the verdict and the exact ID recovery equation.
+    Agreement on only the movement count or payloads would be insufficient. -/
+theorem withTake_iff {x y : Keyed.Table} {v : Keyed.Verdict} {order : List Nat} :
+    withTake x y = some (v, order) ↔
+      x.check y = some v ∧ Keyed.gather order y.logical.ids = x.logical.ids.map some := by
+  simp only [withTake, cells_eq, assessTake_eq]
+  change (x.align y).toOption.map (fun a => (a.verdict, a.positions)) = some (v, order) ↔
+    (x.align y).toOption.map Keyed.Alignment.verdict = some v ∧ _
+  cases h : x.align y with
+  | error _ =>
+    change none = some (v, order) ↔ none = some v ∧ _
+    simp
+  | ok a =>
+    have sound := Keyed.Table.align_sound h
+    have ids : a.positions = order ↔ Keyed.gather order y.logical.ids = x.logical.ids.map some :=
+      ⟨fun e => e ▸ sound.gather_ids, fun e => (sound.unique_gather e).symm⟩
+    change some (a.verdict, a.positions) = some (v, order) ↔ some a.verdict = some v ∧ _
+    simp [ids]
+
+/-- The candidate take used by an external consumer is forced by the verified rows. -/
+theorem uniqueTake {x y : Keyed.Table} {v : Keyed.Verdict} {order : List Nat}
+    (h : withTake x y = some (v, order)) (other : List Nat) :
+    Keyed.gather other y.logical.ids = x.logical.ids.map some ↔ other = order := by
+  obtain ⟨checked, ids⟩ := withTake_iff.mp h
+  obtain ⟨_, aligned, _⟩ := Keyed.Table.certified checked
+  exact ⟨fun ok => (aligned.unique_gather ok).trans (aligned.unique_gather ids).symm,
+    fun e => e.symm ▸ ids⟩
 
 def keyed (x y : Keyed.Table) : Option Keyed.Verdict :=
   assess ⟨cells x.ids, cells x.values⟩ ⟨cells y.ids, cells y.values⟩
