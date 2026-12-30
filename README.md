@@ -1,51 +1,57 @@
 # Lean Apache Arrow
 
-[中文说明](README.zh-CN.md) · [Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Audit predictions by ID](docs/keyed.md) · [Generated tokens](docs/tokens.md) · [Batch membership](docs/batches.md) · [Multi-model joins](docs/panel.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+Trace Arrow values from zero-copy slices through filtering, batching and writeback to their original rows.
 
-Read Arrow buffers in Lean 4 and check whether a zero-copy slice preserves logical values. For inference pipelines, compare predictions by sample ID and verify the exact Arrow take vector used to restore row order.
+[中文说明](README.zh-CN.md) · [Check an IPC writeback](docs/nested.md#capture-your-own-writeback) · [Audit predictions by ID](docs/keyed.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
-[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-apache-arrow)
+> **All eight child values matched byte for byte. Row 3 received all four children of row 16.**
 
-## Eight correct children, four written to the wrong row
+When a pipeline filters and flattens Arrow lists in batches, verify which input row owns each output. Lean Apache Arrow checks the parent and slot alongside the value, so you can catch a misplaced write before publishing an IPC file.
 
-[Two PyArrow writebacks](docs/nested.md) preserve the same eight structs,
-byte for byte. In the [failed run](examples/nested-local.json), the caller uses
-batch-local `list_parent_indices` to gather from the whole filtered table.
-The last batch starts with index zero again. **File row 3 gets
-all four children of row 16.** The repair gathers IDs from the same batch.
-
-| Recording | Filtered file rows | Children | Wrong owners | Changed payloads |
-| --- | --- | ---: | ---: | ---: |
-| [Batch-local gather](examples/nested-safe.json) | 3, 9, 10, 16 | 8 | 0 | 0 |
-| [Midnight filter](examples/nested-alt.json) | 12, 15 | 5 | 0 | 0 |
-| [Local indices on the full table](examples/nested-local.json) | 3, 9, 10, 16 | 8 | **4** | 0 |
+Replay both PyArrow recordings from the repository root with [Lean 4.35.0](lean-toolchain) and Python 3.10+. The offline check needs only the Python standard library.
 
 ```sh
 lake build
+python3 -S scripts/nested.py examples/nested-safe.json
+
+# Counterexample, expected exit 1
+python3 -S scripts/nested.py examples/nested-local.json
+```
+
+## Eight correct children, four written to the wrong row
+
+The second report gives `error: "child_owner"` with `ownerErrors: [4, 5, 6, 7]` and `payloadErrors: []`. At position 4, `firstOwner` expected `[16, 5, 1, 0]` and found `[3, 1, 1, 0]`. These are the file row, row group, row within the group and slot in the list, all zero-based.
+
+| Recording | Filtered file rows | Children | Wrong owners | Exit |
+|---|---|---:|---:|---:|
+| [Gather within each batch](examples/nested-safe.json) | 3, 9, 10, 16 | 8 | 0 | 0 |
+| [Use local indices on the full table](examples/nested-local.json) | 3, 9, 10, 16 | 8 | **4** | 1 |
+| [Filter for midnight](examples/nested-alt.json) | 12, 15 | 5 | 0 | 0 |
+
+**Gather IDs from the same batch as the lists.** In the [capture code](scripts/capture_nested.py#L150), `list_parent_indices` returns four zeros for the batch starting at row 16. Passing those zeros to `take` on the whole filtered table selects row 3 four times. Rows 9 and 10 hold a null list and an empty list, so neither adds any children.
+
+### Save and replay the writeback proof
+
+```sh
 work=$(mktemp -d)
 python3 -S scripts/nested.py examples/nested-safe.json --write "$work/Safe.lean"
 python3 -S scripts/nested.py examples/nested-safe.json --verify "$work/Safe.lean"
-# Both commands below return 1. The first mismatch is at child position 4.
+# Both commands below return 1 for the recorded ownership error.
 python3 -S scripts/nested.py examples/nested-local.json --write "$work/Rejected.lean"
 python3 -S scripts/nested.py examples/nested-local.json --verify "$work/Rejected.lean"
 ```
 
-Lean checks sliced `List<Struct<v: Int16>>` buffers, the nullable mask and
-every IPC child tag across seven row groups and six list chunks. The
-[theorem](Arrow/Nested.lean) recovers the ordered rows, proves exact source
-lookup for every child and excludes duplicate writes. Exit 0 means success,
-1 proves a failure on the supplied trace and 2 signals invalid input or
-replay failure. Verification only compiles regenerated source after comparing
-the supplied bytes.
+[The checker](scripts/nested.py) reads sliced `List<Struct<v: Int16>>` buffers across seven row groups, six list chunks and four mask chunks. It distinguishes null lists from empty lists and null structs from structs with a null field.
 
-[Reproduce or check your own IPC files](docs/nested.md) with PyArrow 27.0.0.
-The demo rebuilds the same 21-row file as
-[Lean Parquet](https://github.com/shencebebetterme/lean-parquet) and adds
-the nested column in memory. File decoding, timestamp grouping, exported
-tags and the capture itself are trusted. The offline check uses only Lean
-and the Python standard library. Snapshots include masked and out-of-view bytes.
+The [Lean model](Arrow/Nested.lean) checks the mask, filtered rows and child tags separately. [Nested.sound](Arrow/Nested.lean#L132) recovers the ordered output and every child’s source. [Writeback.once](Arrow/Nested.lean#L199) rules out duplicate writes.
+
+Exit **0** means the kernel verified that the recording meets this contract. Exit **1** means it verified a violation. Exit **2** signals malformed input, I/O, a certificate mismatch or a replay error. Verification compares the supplied bytes and compiles only regenerated source.
+
+[Check your own IPC files or repeat the capture](docs/nested.md) with PyArrow 27.0.0. The demo rebuilds the [Lean Parquet](https://github.com/shencebebetterme/lean-parquet) 21-row file and adds a nested column in memory. File decoding, timestamp alignment, exported buffers and tags are trusted. Keep snapshots and proofs private because they include masked and out-of-view bytes.
 
 ## Did every prediction stay with its ID?
+
+[Generated tokens](docs/tokens.md) · [Batch membership](docs/batches.md) · [Multi-model joins](docs/panel.md)
 
 The [valid example](examples/keyed-shuffled.json) moves all four samples
 and preserves their predictions. In the [broken example](examples/keyed-stale.json)
@@ -234,6 +240,8 @@ PyArrow and DuckDB agree on all 100 injected changes. The concrete proofs
 start at the Arrow buffers. The larger stress test runs without a certificate.
 
 ## A slice crossing a bitmap byte
+
+[Buffer protocol](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-apache-arrow)
 
 **Check a zero-copy slice down to its bitmap bit and byte range.** A column
 adapter can return the right number of rows while quietly turning a null into an

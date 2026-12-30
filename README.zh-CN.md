@@ -1,47 +1,57 @@
 # Lean Apache Arrow · Apache Arrow 零拷贝切片
 
-[English](README.md) · [缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [按 ID 核对推理结果](docs/keyed.md) · [生成序列核验](docs/tokens.md) · [批内同伴检查](docs/batches.md) · [多模型联结](docs/panel.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+把 Arrow 切片、过滤和分批写回后的每个值追溯到原始行。
 
-用 Lean 4 读取 Arrow 缓冲区，验证零拷贝切片是否保留逻辑值。对推理流水线，可按样本 ID 对照预测，并核验恢复行顺序时实际使用的 Arrow 索引向量。
+[English](README.md) · [检查 IPC 写回](docs/nested.md#capture-your-own-writeback) · [按 ID 核对推理结果](docs/keyed.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
-[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-apache-arrow)
+> **两次 IPC 写回的八个子项逐字节一致，其中一次却把行号 16 的四个子项都写到了行号 3。**
 
-## 八个子项的值都正确，四个却写错了行
+分批过滤、展平 Arrow 列表后，可以在发布 IPC 文件前核对每个输出来自哪一行。Lean Apache Arrow 同时检查子项的值、父行和列表内位置，定位写错行的子项。
 
-[两次 PyArrow 写回](docs/nested.md)的八个结构体连缓冲区字节都相同。
-[错误记录](examples/nested-local.json)把当前批次的 `list_parent_indices`
-直接用于过滤后的整张表。第二个有子项的批次从零重新编号，结果
-**文件第 16 行的四个子项全部写到了第 3 行**。修复方法是用产生索引的同一批次查找父行 ID。
-
-| 记录 | 过滤后的文件行号 | 子项数 | 归属错误 | 载荷变化 |
-| --- | --- | ---: | ---: | ---: |
-| [在批内查找 ID](examples/nested-safe.json) | 3、9、10、16 | 8 | 0 | 0 |
-| [改用午夜条件](examples/nested-alt.json) | 12、15 | 5 | 0 | 0 |
-| [用批内索引查整表](examples/nested-local.json) | 3、9、10、16 | 8 | **4** | 0 |
+在仓库根目录复验两份 PyArrow 记录。离线检查只需 [Lean 4.35.0](lean-toolchain) 和 Python 3.10 及以上版本的标准库。
 
 ```sh
 lake build
+python3 -S scripts/nested.py examples/nested-safe.json
+
+# 反例，预期退出码 1
+python3 -S scripts/nested.py examples/nested-local.json
+```
+
+## 八个子项的值都正确，四个却写错了行
+
+第二份报告给出 `error: "child_owner"`，其中 `ownerErrors: [4, 5, 6, 7]`，`payloadErrors: []`。`firstOwner` 指出位置 4 的归属应为 `[16, 5, 1, 0]`，实测为 `[3, 1, 1, 0]`。四个数字依次表示文件行号、行组号、组内行号和列表内位置，均从 0 编号。
+
+| 实测记录 | 过滤后的文件行号 | 子项数 | 归属错误数 | 退出码 |
+|---|---|---:|---:|---:|
+| [在批内查找 ID](examples/nested-safe.json) | 3、9、10、16 | 8 | 0 | 0 |
+| [用批内索引查整表](examples/nested-local.json) | 3、9、10、16 | 8 | **4** | 1 |
+| [改用午夜条件](examples/nested-alt.json) | 12、15 | 5 | 0 | 0 |
+
+**要在生成索引的同一批次查找父行 ID。** 在[采集代码](scripts/capture_nested.py#L150)中，行号 16 所在批次的 `list_parent_indices` 返回四个 0。把这四个 0 交给整张过滤表上的 `take`，就会连续四次选中行号 3。行号 9 和 10 分别对应缺失列表和空列表，都不会产生子项。
+
+### 保存并复验写回证明
+
+```sh
 work=$(mktemp -d)
 python3 -S scripts/nested.py examples/nested-safe.json --write "$work/Safe.lean"
 python3 -S scripts/nested.py examples/nested-safe.json --verify "$work/Safe.lean"
-# 下列两条命令都返回 1。首个错误位于从零编号的第 4 个位置。
+# 下方两条命令均返回 1，确认记录中的子项归属错误。
 python3 -S scripts/nested.py examples/nested-local.json --write "$work/Rejected.lean"
 python3 -S scripts/nested.py examples/nested-local.json --verify "$work/Rejected.lean"
 ```
 
-Lean 核验七个行组、六个列表块和四个布尔掩码块。切片后的
-`List<Struct<v: Int16>>` 同时区分空列表、缺失列表、缺失结构体及字段为空的有效结构体。
-[通用定理](Arrow/Nested.lean)证明过滤与展开后的有序结果，核对每个子项的文件行号、行组、
-组内行号和列表内位置，并排除重复写回。返回 0 表示通过，1 表示已证明该记录不满足要求，
-2 表示输入、证书匹配或内核复验失败。核验时先比较证书字节，只编译本地重新生成的源码。
+[检查器](scripts/nested.py)读取切片后的 `List<Struct<v: Int16>>` 缓冲区。实测覆盖七个行组、六个列表块和四个掩码块，区分空列表与缺失列表，也区分缺失结构体与字段为空的有效结构体。
 
-离线复验只需 Lean 和 Python 标准库。按[采集说明](docs/nested.md)可用 PyArrow 27.0.0
-复现或检查自己的 IPC 文件。演示在本地重建与
-[Lean Parquet](https://github.com/shencebebetterme/lean-parquet) 相同的 21 行文件，
-再在内存中添加嵌套列。证明信任文件解码、时间戳分组、导出的标签及采集过程。
-快照和证明含有被掩码隐藏的字节和视图外的数据，请妥善保管。
+[Lean 模型](Arrow/Nested.lean)分别核对掩码、过滤后的行与子项标签。[Nested.sound](Arrow/Nested.lean#L132)证明写回顺序和每个子项的来源，[Writeback.once](Arrow/Nested.lean#L199)排除重复写回。
+
+退出码 **0** 表示内核已确认记录满足写回约定，**1** 表示已确认记录违反约定，**2** 表示输入、读写、证书匹配或复验失败。验证时逐字节核对证书，只编译本地重新生成的源码。
+
+按[采集说明](docs/nested.md)可用 PyArrow 27.0.0 检查自己的 IPC 文件或复现实测。样例在本地重建与 [Lean Parquet](https://github.com/shencebebetterme/lean-parquet) 相同的 21 行文件，再在内存中添加嵌套列。证明信任文件解码、时间戳对齐、缓冲区及标签的导出。快照和证明含有被掩码隐藏的字节和视图外的数据，请妥善保管。
 
 ## 并行回写后，每条预测还属于原来的样本吗？
+
+[生成序列核验](docs/tokens.md) · [批内同伴检查](docs/batches.md) · [多模型联结](docs/panel.md)
 
 [正确样本](examples/keyed-shuffled.json)的四行全部换位，ID 与预测仍然一一对应。
 [错误样本](examples/keyed-stale.json)保留了逐字节相同的预测列，仅打乱 ID，就让三个样本拿到了错误结果。
@@ -218,6 +228,8 @@ python3 -m venv .venv
 这两条命令均应返回 1，表示有差异。返回 0 表示逐个 ID 对应的值完全一致，返回 2 表示 ID 无法一一对应、输入无效或证书检查失败。快照和证明文件包含原始数据及被掩码隐藏的内容，请放在私有目录。
 
 ## 切片跨越位图字节边界
+
+[缓冲区输入协议](docs/protocol.md) · [证明与规范对照](docs/proofs.md) · [复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-apache-arrow)
 
 一列数据切片后，行数正确，内容也可能出错。例如，读取器若忘了给有效性位图加上列的物理偏移，就会把 null 当成有效数据。这个项目提供一个从原始缓冲区读取值的 Lean 参考实现，配套给出切片等价性证明和 PyArrow 对照工具。
 
