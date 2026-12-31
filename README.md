@@ -2,7 +2,7 @@
 
 Trace Arrow values from zero-copy slices through filtering, batching and writeback to their original rows.
 
-[中文说明](README.zh-CN.md) · [Check an IPC writeback](docs/nested.md#capture-your-own-writeback) · [Audit predictions by ID](docs/keyed.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+[中文说明](README.zh-CN.md) · [Check an IPC writeback](docs/nested.md#capture-your-own-writeback) · [Audit predictions by ID](docs/keyed.md) · [Hexagon paper](https://hexagonmath.org/2612.12392v1) · [BibTeX](#citation) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
 > **All eight child values matched byte for byte. Row 3 received all four children of row 16.**
 
@@ -513,3 +513,24 @@ python3 scripts/replay.py    # replay exported theorem roots independently with 
 The default checks need Bash, Elan and Python 3 with its standard library.
 The optional suite is exercised on Linux x86-64 with Python 3.13.
 Read [the proof guide](docs/proofs.md) to reuse the library in Lean.
+
+## Citation
+
+Ce Shen. [Exact Timestamp Pruning and Nested Row Provenance with lean-parquet and lean-apache-arrow](https://hexagonmath.org/2612.12392v1). Hexagon, 2026.
+
+[PDF](https://hexagonmath.org/pdf/2612.12392v1) · [Download BibTeX](https://hexagonmath.org/api/bibtex/2612.12392v1)
+
+```bibtex
+@misc{hexagon:2612.12392v1,
+  title={{Exact Timestamp Pruning and Nested Row Provenance
+          with lean-parquet and lean-apache-arrow}},
+  author={{Ce Shen}},
+  key={hexagon:2612.12392v1},
+  howpublished={Hexagon preprint hexagon:2612.12392v1},
+  year={2026},
+  note={Contributor credit: Ce Shen. Text origin: Primarily AI-generated.
+        All parts of this contribution have been checked and understood by a human.
+        Declared AI tools: OpenAI generative AI tool (AI)},
+  url={https://hexagonmath.org/2612.12392v1}
+}
+```

@@ -2,7 +2,7 @@
 
 把 Arrow 切片、过滤和分批写回后的每个值追溯到原始行。
 
-[English](README.md) · [检查 IPC 写回](docs/nested.md#capture-your-own-writeback) · [按 ID 核对推理结果](docs/keyed.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+[English](README.md) · [检查 IPC 写回](docs/nested.md#capture-your-own-writeback) · [按 ID 核对推理结果](docs/keyed.md) · [Hexagon 论文](https://hexagonmath.org/2612.12392v1) · [BibTeX](#引用) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
 > **两次 IPC 写回的八个子项逐字节一致，其中一次却把行号 16 的四个子项都写到了行号 3。**
 
@@ -408,3 +408,24 @@ lake exe arrow-slice --trace examples/dictionary.json
 - 适用范围包括小端布尔列、有符号或无符号的 8/16/32/64 位整数、Binary、LargeBinary、任意层 List 和 LargeList，以及带符号索引的字典编码。字符串只对照 UTF-8 字节。证明从 Lean 内的不可变缓冲区开始，未覆盖 Python 或 C++ 实现、内存生命周期、文件解析、UTF-8 合法性和完整 Arrow 规范。
 
 只运行 Lean、内核重放和命令行回归测试可使用 `scripts/check.sh`。加 `--pyarrow` 运行上游实测。可用 `python3 scripts/replay.py` 通过 Nanoda 独立检查已导出的定理。
+
+## 引用
+
+Ce Shen，[《Exact Timestamp Pruning and Nested Row Provenance with lean-parquet and lean-apache-arrow》](https://hexagonmath.org/2612.12392v1)，Hexagon，2026 年。
+
+[PDF](https://hexagonmath.org/pdf/2612.12392v1) · [下载 BibTeX](https://hexagonmath.org/api/bibtex/2612.12392v1)
+
+```bibtex
+@misc{hexagon:2612.12392v1,
+  title={{Exact Timestamp Pruning and Nested Row Provenance
+          with lean-parquet and lean-apache-arrow}},
+  author={{Ce Shen}},
+  key={hexagon:2612.12392v1},
+  howpublished={Hexagon preprint hexagon:2612.12392v1},
+  year={2026},
+  note={Contributor credit: Ce Shen. Text origin: Primarily AI-generated.
+        All parts of this contribution have been checked and understood by a human.
+        Declared AI tools: OpenAI generative AI tool (AI)},
+  url={https://hexagonmath.org/2612.12392v1}
+}
+```
